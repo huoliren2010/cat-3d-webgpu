@@ -1,0 +1,593 @@
+// Hero Orange Tabby (橘猫) v3.0 — Film-Grade Soft Alpha-Blended Volumetric Fur (WGSL)
+// Entry points:
+//   Pipeline A (Opaque Undercoat + Eyes + Nose): vsBase + fsBase
+//     -> @group(0) bindings 0..9 ALL statically referenced (shares exact BindGroup with fur pipeline!)
+//   Pipeline B (Soft Volumetric Fur Shells, back-to-front inst = 0..shellCount-1,
+//               depthWriteEnabled: false, blend: src-alpha / one-minus-src-alpha): vsFurShell + fsFur
+//     -> @group(0) bindings 0..9 ALL statically referenced!
+//
+// Features:
+//  - ZERO sandpaper discard dots: multi-scale aperiodic anisotropic coat-grain fiber clumps +
+//    Gaussian-feathered continuous alpha (discard ONLY < 0.015 early-out over eyes/nose).
+//  - Triplanar/coat-aligned 3D rest-space fiber noise -> zero UV seam tearing across welded islands!
+//  - Natural apricot-cream root -> warm golden-ginger mid-shaft -> sunlit cream tip (preserves white bib/paws!).
+//  - Marschner Dual-Highlight Anisotropic Fur Specular (shifted R white + TRT warm amber transmission).
+//  - LL-016 Non-Flipped Backlit Subsurface Rim Glow (ears, cheeks, tail plume, silhouette).
+//  - Exact 6-face Cycles ambient cube probes + real Cycles equirectangular env reflections (day/night).
+//  - Glossy corneal eyes with sunlit window mullion catchlight + smooth dynamic pupil dilation.
+//  - LL-010 safe: textureSampleLevel(..., 0.0) & textureSampleCompareLevel everywhere!
+
+struct CatFrame {
+  viewProj      : mat4x4f, //   0.. 64
+  lightViewProj : mat4x4f, //  64..128
+  catWorld      : mat4x4f, // 128..192
+  camPos        : vec4f,   // 192..208  xyz = camera world pos, w = time (s)
+  sunDir        : vec4f,   // 208..224  xyz = unit dir toward window sun, w = nightMix [0..1]
+  lampPos       : vec4f,   // 224..240  xyz = brass lamp bulb world pos, w = lampPower
+  touchPos      : vec4f,   // 240..256  xyz = world pointer hit pos, w = touchStrength [0..1]
+  touchDir      : vec4f,   // 256..272  xyz = world stroke vel, w = isComb [0..1]
+  furParams     : vec4f,   // 272..288  x = shellCount, y = baseFurLen, z = purrBreath, w = pupilDilation [0..1]
+  probeXP       : vec4f,   // 288..304  rgb = Cycles ambient cube +X (linear), w = goldenMix [0..1]
+  probeXN       : vec4f,   // 304..320  rgb = Cycles ambient cube -X (linear), w = 0
+  probeYP       : vec4f,   // 320..336  rgb = Cycles ambient cube +Y (linear), w = 0
+  probeYN       : vec4f,   // 336..352  rgb = Cycles ambient cube -Y (linear), w = 0
+  probeZP       : vec4f,   // 352..368  rgb = Cycles ambient cube +Z (linear), w = 0
+  probeZN       : vec4f,   // 368..384  rgb = Cycles ambient cube -Z (linear), w = 0
+}; // Total = 384 bytes (96 f32, strict 16B alignment)
+
+@group(0) @binding(0) var<uniform> F : CatFrame;
+@group(0) @binding(1) var<storage, read> skinMats : array<mat4x4f>;
+@group(0) @binding(2) var sampL : sampler;                // linear; U repeat, V clamp-to-edge recommended
+@group(0) @binding(3) var sampCmp : sampler_comparison;
+@group(0) @binding(4) var tAlbedo : texture_2d<f32>;      // sRGB-encoded bytes (rgba8unorm)
+@group(0) @binding(5) var tMR : texture_2d<f32>;          // R=furMask, G=roughness, B=furLengthScale, A=cavityAO
+@group(0) @binding(6) var tFurMem : texture_2d<f32>;      // RG=flow (128/255 bias), B=ruffle, A=groom
+@group(0) @binding(7) var tShadow : texture_depth_2d;     // 2048x2048 depth32float
+@group(0) @binding(8) var tEnvDay : texture_2d<f32>;      // equirectangular Cycles day room (sRGB bytes)
+@group(0) @binding(9) var tEnvNight : texture_2d<f32>;    // equirectangular Cycles night room (sRGB bytes)
+
+struct VSBaseIn {
+  @location(0) pos     : vec3f,
+  @location(1) norm    : vec3f,
+  @location(2) uv      : vec2f,
+  @location(3) joints  : vec4u,
+  @location(4) weights : vec4f,
+};
+
+struct VSFurIn {
+  @location(0) pos     : vec3f,
+  @location(1) norm    : vec3f,
+  @location(2) uv      : vec2f,
+  @location(3) joints  : vec4u,
+  @location(4) weights : vec4f,
+  @builtin(instance_index) inst : u32,
+};
+
+struct VSOut {
+  @builtin(position) clipPos : vec4f,
+  @location(0) worldPos    : vec3f,
+  @location(1) worldNorm   : vec3f,
+  @location(2) uv          : vec2f,
+  @location(3) shellH      : f32,
+  @location(4) restPos     : vec3f,
+  @location(5) restNorm    : vec3f,
+  @location(6) lightClip   : vec4f,
+  @location(7) memRuffle   : f32,
+  @location(8) memGroom    : f32,
+  @location(9) touchIndent : f32,
+  @location(10) memFlow    : vec2f,
+  @location(11) coatMeta   : vec4f, // x=faceDist, y=faceKeep, z=furLenScale, w=earTranslucency
+};
+
+const PI : f32 = 3.14159265;
+const INV_TWO_PI : f32 = 0.15915494;
+const INV_PI : f32 = 0.31830989;
+
+fn srgbToLin(c : vec3f) -> vec3f {
+  let x = max(c, vec3f(0.0));
+  let lo = x / 12.92;
+  let hi = pow(max((x + vec3f(0.055)) / 1.055, vec3f(1e-5)), vec3f(2.4));
+  return select(hi, lo, x <= vec3f(0.04045));
+}
+
+fn luma3(c : vec3f) -> f32 {
+  return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+fn safeNorm(v : vec3f) -> vec3f {
+  let d2 = dot(v, v);
+  if (d2 < 1e-10) { return vec3f(0.0, 1.0, 0.0); }
+  return v * inverseSqrt(d2);
+}
+
+fn wcAmbientCubeEval(xp : vec3f, xn : vec3f, yp : vec3f, yn : vec3f, zp : vec3f, zn : vec3f, n : vec3f) -> vec3f {
+  let p = max(n, vec3f(0.0)) * n;
+  let m = min(n, vec3f(0.0)) * n;
+  let e = (n - n * abs(n)) * 0.5;
+  let s = xp * p.x + xn * m.x + yp * p.y + yn * m.y + zp * p.z + zn * m.z;
+  let q = s + (xp - xn) * e.x + (yp - yn) * e.y + (zp - zn) * e.z;
+  let y = q - s * 0.4;
+  return max((y + sqrt(max(y * y + s * s * 0.09, vec3f(0.0)))) * 0.5 + s * 0.36459, vec3f(0.0));
+}
+
+fn dirToEquirectUV(d : vec3f) -> vec2f {
+  let n = safeNorm(d);
+  let u = atan2(n.z, n.x) * INV_TWO_PI + 0.5;
+  let v = acos(clamp(n.y, -1.0, 1.0)) * INV_PI;
+  return vec2f(fract(u), clamp(v, 0.004, 0.996));
+}
+
+fn sampleEnvEquirect(dir : vec3f, night : f32) -> vec3f {
+  let euv = dirToEquirectUV(dir);
+  let ed = srgbToLin(textureSampleLevel(tEnvDay, sampL, euv, 0.0).rgb);
+  let en = srgbToLin(textureSampleLevel(tEnvNight, sampL, euv, 0.0).rgb);
+  return mix(ed, en, night);
+}
+
+fn hash21(p : vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let r = q + dot(q, q + 45.32);
+  return fract(r.x * r.y);
+}
+
+fn hash31(p : vec3f) -> f32 {
+  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+fn valueNoise2(p : vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = hash21(i);
+  let b = hash21(i + vec2f(1.0, 0.0));
+  let c = hash21(i + vec2f(0.0, 1.0));
+  let d = hash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn valueNoise3(p : vec3f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n000 = hash31(i + vec3f(0.0, 0.0, 0.0));
+  let n100 = hash31(i + vec3f(1.0, 0.0, 0.0));
+  let n010 = hash31(i + vec3f(0.0, 1.0, 0.0));
+  let n110 = hash31(i + vec3f(1.0, 1.0, 0.0));
+  let n001 = hash31(i + vec3f(0.0, 0.0, 1.0));
+  let n101 = hash31(i + vec3f(1.0, 0.0, 1.0));
+  let n011 = hash31(i + vec3f(0.0, 1.0, 1.0));
+  let n111 = hash31(i + vec3f(1.0, 1.0, 1.0));
+  let nx00 = mix(n000, n100, u.x);
+  let nx10 = mix(n010, n110, u.x);
+  let nx01 = mix(n001, n101, u.x);
+  let nx11 = mix(n011, n111, u.x);
+  let nxy0 = mix(nx00, nx10, u.y);
+  let nxy1 = mix(nx01, nx11, u.y);
+  return mix(nxy0, nxy1, u.z);
+}
+
+// Anatomical coat growth direction in glTF rest space (+X left, +Y up, +Z nose, -Z tail)
+fn coatGrainRest(rp : vec3f, rn : vec3f) -> vec3f {
+  let onLeg = 1.0 - smoothstep(0.11, 0.19, rp.y);
+  let onTail = smoothstep(-0.14, -0.22, rp.z) * smoothstep(0.18, 0.28, rp.y);
+  let onCheek = smoothstep(0.11, 0.18, rp.z) * smoothstep(0.21, 0.28, rp.y) * (1.0 - smoothstep(0.36, 0.42, rp.y));
+  let bodyFlow = vec3f(0.10 * sign(rp.x) * (1.0 - abs(rn.y)), -0.24 * (1.0 - max(rn.y, 0.0)), -1.0);
+  let legFlow = vec3f(0.0, -1.0, -0.22);
+  let tailFlow = vec3f(0.0, 0.16, -1.0);
+  let cheekFlow = vec3f(0.55 * sign(rp.x), -0.18, -0.82);
+  var dir = mix(bodyFlow, legFlow, onLeg * 0.85);
+  dir = mix(dir, tailFlow, onTail * 0.90);
+  dir = mix(dir, cheekFlow, onCheek * 0.55);
+  // Project tangent onto surface plane
+  let tang = dir - rn * dot(dir, rn);
+  return safeNorm(tang + vec3f(0.0, -1e-4, -1e-3));
+}
+
+fn sampleShadowPCF(lightClip : vec4f, ndl : f32) -> f32 {
+  let proj = lightClip.xyz / max(lightClip.w, 1e-4);
+  let suv = vec2f(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+  if (suv.x < 0.002 || suv.x > 0.998 || suv.y < 0.002 || suv.y > 0.998 || proj.z < 0.0 || proj.z > 1.0) {
+    return 1.0;
+  }
+  let bias = max(0.0022 * (1.0 - ndl), 0.00065);
+  let z = proj.z - bias;
+  let texel = 1.0 / 2048.0;
+  var acc = 0.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      acc += textureSampleCompareLevel(tShadow, sampCmp, suv + vec2f(f32(dx), f32(dy)) * texel * 1.45, z);
+    }
+  }
+  return acc / 9.0;
+}
+
+fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights : vec4f, shellH : f32) -> VSOut {
+  let m0 = skinMats[joints.x];
+  let m1 = skinMats[joints.y];
+  let m2 = skinMats[joints.z];
+  let m3 = skinMats[joints.w];
+  let skinM = m0 * weights.x + m1 * weights.y + m2 * weights.z + m3 * weights.w;
+
+  // Soft ribcage breathing expansion (shared identically across base + all fur shells!)
+  let breath = sin(F.camPos.w * 2.10) * F.furParams.z;
+  let torsoMask = smoothstep(0.10, 0.20, pos.y) * (1.0 - smoothstep(0.29, 0.38, pos.y))
+                * (1.0 - smoothstep(0.11, 0.19, abs(pos.z)));
+  let localP = pos + norm * (breath * 0.0046 * torsoMask);
+
+  let skPos = skinM * vec4f(localP, 1.0);
+  let skNrm = safeNorm((skinM * vec4f(norm, 0.0)).xyz);
+
+  var wp = (F.catWorld * skPos).xyz;
+  let wn = safeNorm((F.catWorld * vec4f(skNrm, 0.0)).xyz);
+
+  let uvSafe = clamp(uv, vec2f(0.001), vec2f(0.999));
+  let mrV = textureSampleLevel(tMR, sampL, uvSafe, 0.0);
+  let furMaskRaw = mrV.r;
+  // Safe fallback if v2 asset packs 0 in B channel; honors baked [0.05..1.0] scale in v3!
+  let texLenScale = select(mrV.b, 1.0, mrV.b < 0.01);
+
+  let furMem = textureSampleLevel(tFurMem, sampL, uvSafe, 0.0);
+  let zb = 128.0 / 255.0;
+  let memFlow = (furMem.rg - vec2f(zb)) * 2.0;
+  let memRuffle = furMem.b;
+  let memGroom = furMem.a;
+
+  // Anatomical plush coat zones (glTF rest space: +Z nose, +Y up, -Z tail)
+  let faceDist = smoothstep(0.125, 0.195, pos.z) * smoothstep(0.22, 0.29, pos.y);
+  let frontEyeZone = smoothstep(0.175, 0.215, pos.z)
+                   * smoothstep(0.26, 0.31, pos.y)
+                   * (1.0 - smoothstep(0.37, 0.415, pos.y));
+  let chinCrease = smoothstep(0.145, 0.21, pos.z)
+                 * (1.0 - smoothstep(0.22, 0.28, pos.y))
+                 * smoothstep(0.18, 0.23, pos.y);
+  let pawSleek = mix(0.30, 1.0, smoothstep(0.032, 0.105, pos.y));
+  let chestBib = smoothstep(0.08, 0.16, pos.z) * smoothstep(0.12, 0.19, pos.y) * (1.0 - smoothstep(0.24, 0.29, pos.y));
+  let tailPlush = mix(1.0, 1.38, smoothstep(-0.14, -0.22, pos.z) * smoothstep(0.21, 0.34, pos.y));
+  let earTrans = smoothstep(0.34, 0.42, pos.y) * smoothstep(0.02, 0.055, abs(pos.x))
+               * smoothstep(0.05, 0.11, pos.z) * (1.0 - smoothstep(0.17, 0.21, pos.z));
+  let faceScale = (1.0 - 0.72 * faceDist) * (1.0 - 0.96 * frontEyeZone) * (1.0 - 0.80 * chinCrease);
+  let faceKeep = (1.0 - 0.94 * frontEyeZone) * (1.0 - 0.76 * chinCrease);
+
+  // Soft-flesh dimple indentation under pointer petting/combing
+  var indent = 0.0;
+  if (F.touchPos.w > 0.01) {
+    let dt = length(wp - F.touchPos.xyz);
+    let q = clamp(1.0 - dt / 0.078, 0.0, 1.0);
+    indent = q * q * (3.0 - 2.0 * q) * F.touchPos.w;
+    wp -= wn * (indent * (0.0045 + 0.0085 * shellH));
+  }
+
+  let effectiveMask = furMaskRaw * smoothstep(0.45, 0.88, furMaskRaw);
+  let baseLen = max(0.001, F.furParams.y);
+  let zoneLen = pawSleek * (tailPlush + chestBib * 0.24) * faceScale * texLenScale;
+  let furLen = min(0.025, baseLen * zoneLen * effectiveMask * (1.0 + memRuffle * 2.15 - memGroom * 0.22));
+
+  if (shellH > 0.001 && furLen > 0.00025) {
+    let curve = shellH * shellH;
+    let grainR = coatGrainRest(pos, norm);
+    let grainSk = safeNorm((skinM * vec4f(grainR, 0.0)).xyz);
+    let grainW = safeNorm((F.catWorld * vec4f(grainSk, 0.0)).xyz);
+    let bitanW = safeNorm(cross(wn, grainW));
+
+    // Comb/pet deflection follows user stroke + natural coat sweep along flanks!
+    let brushWorld = (bitanW * memFlow.x + grainW * memFlow.y) * 0.0085 * curve * (1.0 - faceDist * 0.82);
+    let strokeDrag = F.touchDir.xyz * (indent * 0.013 * curve);
+    let gravity = vec3f(0.0, -0.0038, 0.0) * curve * (1.0 - memRuffle * 0.62) * (1.0 - faceDist * 0.78);
+    let coatSweep = grainW * (furLen * 0.42 * curve * (1.0 - faceDist * 0.65) * (1.0 - memRuffle * 0.88));
+    // Soft organic puff when ruffled (low-freq 3D scatter, zero jagged vertex noise!)
+    let ruffSpray = (vec3f(hash31(pos * 29.0), hash31(pos * 43.0), hash31(pos * 59.0)) - vec3f(0.5))
+                  * (0.0046 * memRuffle * shellH * (1.0 - faceDist * 0.85));
+
+    wp += wn * (shellH * furLen) + brushWorld + strokeDrag + gravity + coatSweep + ruffSpray;
+  }
+
+  var o : VSOut;
+  o.clipPos = F.viewProj * vec4f(wp, 1.0);
+  o.worldPos = wp;
+  o.worldNorm = wn;
+  o.uv = uvSafe;
+  o.shellH = shellH;
+  o.restPos = pos;
+  o.restNorm = safeNorm(norm);
+  o.lightClip = F.lightViewProj * vec4f(wp, 1.0);
+  o.memRuffle = memRuffle;
+  o.memGroom = memGroom;
+  o.touchIndent = indent;
+  o.memFlow = memFlow;
+  o.coatMeta = vec4f(faceDist, faceKeep, zoneLen, earTrans);
+  return o;
+}
+
+@vertex
+fn vsBase(in : VSBaseIn) -> VSOut {
+  return evalCatVertex(in.pos, in.norm, in.uv, in.joints, in.weights, 0.0);
+}
+
+@vertex
+fn vsFurShell(in : VSFurIn) -> VSOut {
+  let shellCount = max(1.0, F.furParams.x);
+  // Start strictly above opaque base (shellH in (0, 1]), rendered back-to-front!
+  let shellH = (f32(in.inst) + 1.0) / shellCount;
+  return evalCatVertex(in.pos, in.norm, in.uv, in.joints, in.weights, shellH);
+}
+
+// Soft rounded-rectangle window catchlight with delicate walnut cross-mullions inside glossy cat cornea
+fn evalWindowCatchlight(reflDir : vec3f) -> f32 {
+  let winDir = safeNorm(vec3f(-0.62, 0.36, 0.70));
+  let winRight = safeNorm(cross(vec3f(0.0, 1.0, 0.0), winDir));
+  let winUp = cross(winDir, winRight);
+  let dz = dot(reflDir, winDir);
+  if (dz <= 0.15) { return 0.0; }
+  let dx = dot(reflDir, winRight) / max(dz, 0.15);
+  let dy = dot(reflDir, winUp) / max(dz, 0.15);
+  // Soft rounded pane
+  let q = abs(vec2f(dx * 2.5, dy * 2.1)) - vec2f(0.55, 0.58);
+  let pane = 1.0 - smoothstep(0.0, 0.18, length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0));
+  // Cross mullions
+  let mulV = smoothstep(0.03, 0.09, abs(dx));
+  let mulH = smoothstep(0.03, 0.09, abs(dy - 0.02));
+  return pane * mulV * mulH;
+}
+
+fn evalFurLighting(
+  in : VSOut,
+  baseLin : vec3f,
+  albedo : vec3f,
+  N : vec3f,
+  furMask : f32,
+  cavityAO : f32,
+  tipT : f32,
+  isShell : f32,
+) -> vec3f {
+  let V = safeNorm(F.camPos.xyz - in.worldPos);
+  let Lsun = safeNorm(F.sunDir.xyz);
+  let night = clamp(F.sunDir.w, 0.0, 1.0);
+  let golden = clamp(F.probeXP.w, 0.0, 1.0);
+
+  // Exact 6-face Cycles Ambient Cube passed directly from CPU (already Day/Golden/Night blended!)
+  let ambIrr = wcAmbientCubeEval(
+    F.probeXP.rgb, F.probeXN.rgb,
+    F.probeYP.rgb, F.probeYN.rgb,
+    F.probeZP.rgb, F.probeZN.rgb,
+    N
+  );
+
+  // Soft wrap diffuse for silky translucent fur volume
+  let ndlRaw = dot(N, Lsun);
+  let ndlWrap = clamp((ndlRaw + 0.34) / 1.34, 0.0, 1.0);
+  let ndlHard = max(0.0, ndlRaw);
+  let shadow = sampleShadowPCF(in.lightClip, ndlHard);
+
+  let daySunCol = mix(vec3f(2.35, 1.98, 1.56), vec3f(2.85, 1.62, 0.78), golden);
+  let sunCol = mix(daySunCol, vec3f(0.08, 0.13, 0.28), night);
+
+  let toLamp = F.lampPos.xyz - in.worldPos;
+  let lampDist = length(toLamp);
+  let Llamp = toLamp / max(lampDist, 0.01);
+  let ndlLampWrap = clamp((dot(N, Llamp) + 0.28) / 1.28, 0.0, 1.0);
+  let lampAtten = F.lampPos.w / (1.0 + lampDist * lampDist * mix(1.42, 4.10, night));
+  let lampCol = vec3f(3.85, 2.08, 0.86) * lampAtten;
+
+  // Soft Cycles equirectangular ambient sheen bounce (keeps both tEnvDay & tEnvNight active!)
+  let reflDir = reflect(-V, N);
+  let envBounce = sampleEnvEquirect(reflDir, night);
+
+  let touchAO = 1.0 - in.touchIndent * 0.16;
+  let ambMix = ambIrr * (0.86 + 0.14 * cavityAO) + envBounce * mix(0.08, 0.16, tipT) * isShell * (0.5 + 0.5 * furMask);
+  var irr = ambMix * mix(0.62, 1.0, cavityAO);
+  irr += sunCol * (mix(ndlHard, ndlWrap, furMask * 0.65) * (0.18 + 0.82 * shadow));
+  irr += lampCol * (0.20 + 0.80 * ndlLampWrap);
+
+  var col = albedo * irr * touchAO;
+
+  // Marschner Dual-Highlight Anisotropic Specular (shifted R white + TRT warm amber transmission!)
+  let grainR = coatGrainRest(in.restPos, in.restNorm);
+  let grainW0 = safeNorm((F.catWorld * vec4f(grainR, 0.0)).xyz);
+  let bitanW = safeNorm(cross(N, grainW0));
+  let T = safeNorm(grainW0 + bitanW * in.memFlow.x * 0.85 - N * dot(grainW0, N));
+
+  let Hsun = safeNorm(V + Lsun);
+  let Hlamp = safeNorm(V + Llamp);
+  let thSun = dot(T, Hsun);
+  let thLamp = dot(T, Hlamp);
+
+  let shiftR = 0.075;
+  let shiftTRT = -0.115;
+  let sinRSun = sqrt(max(1.0 - min((thSun + shiftR) * (thSun + shiftR), 1.0), 0.0));
+  let sinTRTSun = sqrt(max(1.0 - min((thSun + shiftTRT) * (thSun + shiftTRT), 1.0), 0.0));
+  let sinRLamp = sqrt(max(1.0 - min((thLamp + shiftR) * (thLamp + shiftR), 1.0), 0.0));
+  let sinTRTLamp = sqrt(max(1.0 - min((thLamp + shiftTRT) * (thLamp + shiftTRT), 1.0), 0.0));
+
+  let silk = smoothstep(0.0, 0.45, in.memGroom);
+  let expR = mix(28.0, 68.0, silk);
+  let expTRT = mix(9.5, 22.0, silk);
+  let trtTint = sqrt(max(baseLin, vec3f(0.04))) * vec3f(1.22, 0.88, 0.48);
+  let specWeight = furMask * (0.28 + 0.72 * tipT) * (1.0 + silk * 0.85);
+
+  let specRSun = pow(max(sinRSun, 1e-5), expR) * (0.045 + 0.08 * silk);
+  let specTRTSun = pow(max(sinTRTSun, 1e-5), expTRT) * (0.085 + 0.14 * silk);
+  let specRLamp = pow(max(sinRLamp, 1e-5), expR * 0.8) * (0.04 + 0.07 * silk);
+  let specTRTLamp = pow(max(sinTRTLamp, 1e-5), expTRT * 0.85) * (0.09 + 0.14 * silk);
+
+  col += (sunCol * (0.25 + 0.75 * shadow) * (vec3f(specRSun) + trtTint * specTRTSun)
+       + lampCol * (vec3f(specRLamp) + trtTint * specTRTLamp)) * specWeight;
+
+  // Velvet Fresnel + LL-016 Non-Flipped Backlit Subsurface Rim Glow (ears, cheeks, tail plume, silhouette!)
+  let ndv = clamp(dot(N, V), 0.0, 1.0);
+  let rim = pow(max(1.0 - ndv, 1e-5), 2.55) * (0.28 + 0.72 * tipT) * furMask;
+  let velvet = pow(max(1.0 - ndv, 1e-5), 3.6) * (0.14 + 0.20 * silk) * furMask * (0.4 + 0.6 * tipT);
+  let backSun = pow(max(dot(-V, Lsun), 1e-5), 2.2);
+  let backLamp = pow(max(dot(-V, Llamp), 1e-5), 2.0) * lampAtten * 0.80;
+  let earGlow = in.coatMeta.w * (0.35 + 0.65 * backSun) * vec3f(1.30, 0.46, 0.26) * (1.0 - night * 0.72);
+
+  let sssDay = mix(vec3f(1.32, 0.90, 0.48), vec3f(1.75, 0.92, 0.34), golden) * rim * (0.18 + 0.84 * backSun);
+  let sssNight = vec3f(1.42, 0.74, 0.26) * rim * (0.14 + 0.95 * backLamp)
+               + vec3f(0.08, 0.13, 0.28) * rim * 0.34;
+  col += mix(sssDay, sssNight, night) * (0.40 + 0.60 * shadow);
+  col += earGlow * (0.18 + 0.30 * rim) * (0.35 + 0.65 * shadow);
+  col += mix(vec3f(1.0, 0.94, 0.84), vec3f(0.95, 0.70, 0.42), night) * velvet * (0.22 + 0.35 * ambIrr);
+
+  return max(col, vec3f(0.0));
+}
+
+@fragment
+fn fsBase(in : VSOut) -> @location(0) vec4f {
+  // LL-010 uniform mip sampling
+  let albSrgb = textureSampleLevel(tAlbedo, sampL, in.uv, 0.0).rgb;
+  let mr = textureSampleLevel(tMR, sampL, in.uv, 0.0);
+  let furMem = textureSampleLevel(tFurMem, sampL, in.uv, 0.0);
+  let furMask = mr.r;
+  let rough = clamp(mr.g, 0.025, 0.92);
+  let cavityAO = select(mr.a, 1.0, mr.a < 0.01);
+  let night = clamp(F.sunDir.w, 0.0, 1.0);
+  let golden = clamp(F.probeXP.w, 0.0, 1.0);
+
+  // Subtle smooth dynamic pupil dilation inside golden-green eye iris ONLY (never affects white fur/nose!)
+  var albAdj = albSrgb;
+  let eyeMask = (1.0 - smoothstep(0.10, 0.42, furMask)) * (1.0 - smoothstep(0.06, 0.14, rough));
+  let isFrontEye = smoothstep(0.165, 0.195, in.restPos.z)
+                 * smoothstep(0.245, 0.285, in.restPos.y)
+                 * (1.0 - smoothstep(0.365, 0.405, in.restPos.y));
+  let albLuma = luma3(albSrgb);
+  let isIrisHue = smoothstep(0.0, 0.06, albSrgb.g - albSrgb.b * 0.95) * (1.0 - smoothstep(0.18, 0.34, albSrgb.r - albSrgb.g));
+  let dilate = clamp(F.furParams.w, 0.0, 1.0);
+  if (eyeMask > 0.2 && isFrontEye > 0.2 && isIrisHue > 0.1) {
+    // Expand darker velvety pupil smoothly inward-to-outward as pupilDilation grows!
+    let thresh = mix(0.14, 0.46, dilate);
+    let pupilExpand = smoothstep(thresh + 0.08, thresh - 0.06, albLuma) * eyeMask * isFrontEye * isIrisHue;
+    albAdj = mix(albAdj, vec3f(0.012, 0.010, 0.012), pupilExpand * 0.92);
+  }
+
+  let baseLin = srgbToLin(albAdj);
+  let N = safeNorm(in.worldNorm);
+  let V = safeNorm(F.camPos.xyz - in.worldPos);
+  let Lsun = safeNorm(F.sunDir.xyz);
+  let toLamp = F.lampPos.xyz - in.worldPos;
+  let lampDist = length(toLamp);
+  let Llamp = toLamp / max(lampDist, 0.01);
+  let lampAtten = F.lampPos.w / (1.0 + lampDist * lampDist * mix(1.42, 4.10, night));
+
+  // Slight undercoat shadowing when fur is present & ruffled (reads furMem cleanly!)
+  let ruffleUnder = 1.0 - furMem.b * furMask * 0.30;
+  let underTint = mix(vec3f(1.0), vec3f(0.86, 0.72, 0.58), furMask * 0.55);
+  let underAlbedo = baseLin * underTint * mix(1.0, 0.82, furMask) * ruffleUnder;
+
+  var col = evalFurLighting(in, baseLin, underAlbedo, N, furMask, cavityAO, 0.0, 0.0);
+
+  // Glossy Corneal Eyes & Wet Pink Nose real Cycles room reflections + window mullion catchlight!
+  let noseMask = (1.0 - smoothstep(0.10, 0.42, furMask))
+               * smoothstep(0.08, 0.16, rough)
+               * (1.0 - smoothstep(0.24, 0.40, rough));
+  let glossMask = clamp(eyeMask + noseMask * 0.85, 0.0, 1.0);
+  if (glossMask > 0.02) {
+    let ndv = clamp(dot(N, V), 0.0, 1.0);
+    let f0 = mix(0.04, 0.032, eyeMask);
+    let fres = f0 + (1.0 - f0) * pow(max(1.0 - ndv, 1e-5), 5.0);
+    let reflDir = reflect(-V, N);
+    let envRefl = sampleEnvEquirect(reflDir, night);
+    let envGain = mix(0.75, 1.55, eyeMask) * mix(1.0, 0.65, noseMask * (1.0 - eyeMask));
+    col += envRefl * fres * envGain * glossMask;
+
+    // Crisp sun & lamp corneal sparkles
+    let shadow = sampleShadowPCF(in.lightClip, max(0.0, dot(N, Lsun)));
+    let sunCol = mix(mix(vec3f(2.4, 2.0, 1.6), vec3f(2.8, 1.6, 0.8), golden), vec3f(0.10, 0.15, 0.30), night);
+    let lampCol = vec3f(3.85, 2.10, 0.90) * lampAtten;
+    let specPow = mix(42.0, 260.0, eyeMask * (1.0 - clamp(rough, 0.02, 0.25) * 3.0));
+    col += sunCol * pow(max(dot(N, safeNorm(V + Lsun)), 1e-5), specPow) * shadow * glossMask * (0.28 + 1.35 * fres);
+    col += lampCol * pow(max(dot(N, safeNorm(V + Llamp)), 1e-5), specPow * 0.72) * glossMask * (0.25 + 1.45 * fres);
+
+    // Sunlit window mullion reflection catchlight inside glossy eyes!
+    if (eyeMask > 0.25) {
+      let catchW = evalWindowCatchlight(reflDir) * eyeMask;
+      let catchDay = mix(vec3f(1.85, 1.80, 1.72), vec3f(2.1, 1.55, 1.05), golden);
+      let catchNight = vec3f(0.22, 0.32, 0.56);
+      col += mix(catchDay, catchNight, night) * catchW * 0.85;
+      // Cozy tiny amber lamp pinpoint glint in dark eyes
+      let lampCatch = pow(max(dot(reflDir, Llamp), 1e-5), 96.0) * eyeMask;
+      col += vec3f(2.4, 1.45, 0.65) * lampCatch * clamp(F.lampPos.w, 0.0, 1.5);
+    }
+  }
+
+  return vec4f(max(col, vec3f(0.0)), 1.0);
+}
+
+@fragment
+fn fsFur(in : VSOut) -> @location(0) vec4f {
+  // LL-010 uniform mip sampling BEFORE any early-out discard
+  let albSrgb = textureSampleLevel(tAlbedo, sampL, in.uv, 0.0).rgb;
+  let mr = textureSampleLevel(tMR, sampL, in.uv, 0.0);
+  let furMem = textureSampleLevel(tFurMem, sampL, in.uv, 0.0);
+  let furMask = mr.r;
+  let cavityAO = select(mr.a, 1.0, mr.a < 0.01);
+
+  // Strictly NO fur shells over glossy eyes, nose & inner lips
+  let furMaskGate = smoothstep(0.42, 0.82, furMask);
+  let faceFade = clamp(in.coatMeta.y, 0.0, 1.0);
+  let tipT = clamp(in.shellH, 0.0, 1.0);
+  let shellCount = max(1.0, F.furParams.x);
+
+  // Local coat-aligned 3D rest-space coordinates -> ZERO UV seam tearing & ZERO stretched dots!
+  let grainR = coatGrainRest(in.restPos, in.restNorm);
+  let acrossR = safeNorm(cross(in.restNorm, grainR));
+  let zb = 128.0 / 255.0;
+  let memFlow = (furMem.rg - vec2f(zb)) * 2.0;
+  let memRuffle = furMem.b;
+  let memGroom = furMem.a;
+
+  // Slide sample slightly backward/along brush flow per shell so combed clumps form silky continuous locks!
+  let pRest = in.restPos - (grainR * (0.008 + memFlow.y * 0.009) + acrossR * (memFlow.x * 0.010)) * tipT;
+  let uAlong = dot(pRest, grainR);
+  let vAcross = dot(pRest, acrossR);
+  let wDepth = dot(pRest, in.restNorm);
+
+  // Multi-scale anisotropic aperiodic fiber noise (elongated 1:5.5 hair wisps, ZERO sin stripes!)
+  let pMacro = vec3f(vAcross * 115.0, uAlong * 21.0, wDepth * 55.0);
+  let pMeso  = vec3f(vAcross * 275.0, uAlong * 50.0, wDepth * 95.0);
+  let pMicro = vec3f(vAcross * 560.0, uAlong * 105.0, wDepth * 145.0);
+
+  let nMacro = valueNoise3(pMacro);
+  let nMeso  = valueNoise3(pMeso + vec3f(11.3, 4.7, 2.1));
+  let nMicro = valueNoise3(pMicro + vec3f(27.1, 13.9, 7.3));
+  let rawH = nMacro * 0.36 + nMeso * 0.38 + nMicro * 0.26;
+  // Contrast-expand into true [0..1] silky tufts + soft parting valleys
+  let hField = clamp((rawH - 0.19) * 1.62, 0.0, 1.0);
+
+  // Soft feathered Gaussian-like alpha (ZERO hard sandpaper cutoff!)
+  let taperPow = mix(0.92, 1.24, memRuffle * 0.75 + (1.0 - memGroom) * 0.15);
+  let margin = hField - pow(max(tipT, 1e-4), taperPow) * 0.84;
+  let feather = smoothstep(-0.24, 0.28, margin);
+  let strandSoft = mix(0.58, 1.06, hField);
+  let shellDensityNorm = clamp(24.0 / max(shellCount, 8.0), 0.36, 1.55);
+  let baseOp = mix(0.60, 0.22, tipT) * shellDensityNorm;
+  // Gentle extra tuft lift when ruffled, silky even blend when combed
+  let ruffleLift = mix(0.94, 1.18, memRuffle);
+  let alpha = clamp(feather * strandSoft * baseOp * furMaskGate * faceFade * ruffleLift, 0.0, 0.90);
+  if (alpha < 0.015) { discard; }
+
+  // Natural orange tabby hair shading (preserves snowy cream-white bib & paws without yellowing!)
+  let baseLin = srgbToLin(albSrgb);
+  let baseSat = (max(baseLin.r, max(baseLin.g, baseLin.b)) - min(baseLin.r, min(baseLin.g, baseLin.b)))
+              / max(max(baseLin.r, max(baseLin.g, baseLin.b)), 1e-4);
+  let isWarmFur = smoothstep(0.14, 0.42, baseSat);
+  let rootColor = mix(vec3f(0.86, 0.82, 0.78), vec3f(0.84, 0.65, 0.48), isWarmFur);
+  let tipColor  = mix(vec3f(1.06, 1.04, 1.01), vec3f(1.10, 1.02, 0.90), isWarmFur);
+  let furTint = mix(rootColor, tipColor, pow(max(tipT, 1e-4), 0.68));
+
+  // Plush root-to-tip self-AO + deeper shadow inside ruffled tuft partings
+  let rootAO = mix(0.58, 1.08, pow(max(tipT, 1e-4), 0.50));
+  let tuftShade = mix(0.82, 1.12, nMacro * 0.55 + hField * 0.45);
+  let ruffleShadow = 1.0 - memRuffle * (1.0 - tipT) * 0.44;
+  let albedo = baseLin * furTint * rootAO * tuftShade * ruffleShadow;
+
+  // Perturb surface normal subtly per tuft so brushed locks catch silky directional relief
+  let N0 = safeNorm(in.worldNorm);
+  let clumpTilt = (nMacro - 0.5) * 0.28 + (nMeso - 0.5) * 0.16;
+  let grainW = safeNorm((F.catWorld * vec4f(grainR, 0.0)).xyz);
+  let acrossW = safeNorm(cross(N0, grainW));
+  let N = safeNorm(N0 + acrossW * clumpTilt * (0.4 + 0.6 * memRuffle));
+
+  let col = evalFurLighting(in, baseLin, albedo, N, furMaskGate, cavityAO, tipT, 1.0);
+  return vec4f(col, alpha);
+}

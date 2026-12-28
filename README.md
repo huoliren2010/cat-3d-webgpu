@@ -1,22 +1,26 @@
-# 橘猫 3D — Native WebGPU Volumetric Fur & Free-Motion Prototype
+# 橘猫 3D — 午后暖光里的陪伴 (`cat-3d-webgpu` v3.0)
 
-A lightweight (`~2.6 MB` total, zero external frameworks, zero CDNs) **native WebGPU / WGSL** interactive 3D orange tabby cat living in a sunlit cozy room with a **true moody midnight + 2700K brass lamp night mode**.
+零引擎、纯原生 **WebGPU + WGSL** 打造的真 3D 自由动作橘猫互动网页体验。在云端 Tesla T4 上使用 **Blender 4.2.4 LTS + Cycles CUDA** 完成骨骼绑定、9 组真实动作导出、毛长/AO 贴图烘焙、真实扫描家具组装与昼夜环境反射探针烘焙，并在浏览器端实现 **59.4 FPS @ 1080p** 的柔和蓬松体积毛发与温馨午后客厅光照。
 
-## Features
-- **22-Layer GPU-Instanced Volumetric Shell Fur** (`src/shaders/cat.wgsl`): silky short-velvet domestic shorthair coat (`0.0062 m` torso, tapered sleek paws/muzzle, zero fur over glossy corneal eyes & wet pink nose), root-to-tip warm apricot-honey self-AO, `LL-016` non-flipped backlit golden rim transmittance, and aperiodic hair tufts (zero periodic `sin()` stripes).
-- **512×512 Ping-Pong Persistent Fur Groom & Ruffle Memory** (`src/shaders/fur_step.wgsl`): pet gently, ruffle tousled fur tufts that stick out in true 3D silhouette, or comb smooth with silky Marschner sheen; sub-LSB constant-step deadzone decay (`LL-019`) ensures zero permanent 8-bit residue.
-- **240 Hz Free-Motion Quadruped Rig & Toys** (`src/sim/cat_sim.js`): 30-bone watertight welded & Laplacian-smoothed rig (`idle`, `walk`, `sit`, `stretch`, `belly`, `groom`, `sleep`, `pounce`), click-to-walk on the rug, red laser dot chase, tossing coral-cream yarn ball, ear twitches, breathing, and look-at eye tracking.
-- **Cozy Living Room + True Linear-HDR Night Mode** (`src/shaders/room.wgsl`, `src/shaders/post.wgsl`): `2048²` 3×3 PCF directional shadows, crease-free 6-face ambient cube (`wcAmbientCubeEval`), smooth rounded bouclé sofa, organic wool rug, glowing midnight moonlit window & focused `2700K` brass lamp pool, ACES filmic tone mapping & optical-density grain.
-- **Procedural WebAudio ASMR** (`src/sim/audio_synth.js`): 3D distance-attenuated purr, meow chirps, rug/wood paw steps, fur brush noise, and yarn ball bounce.
+- **在线体验**：https://huoliren2010.github.io/cat-3d-webgpu/
+- **仓库**：https://github.com/huoliren2010/cat-3d-webgpu
 
-## Controls
-- **Drag empty space**: 360° orbit camera · **Scroll**: zoom in to nose close-up
-- **Click rug**: call the orange tabby to walk over
-- **Drag on cat**: pet / ruffle / comb fur directly (switch tool in top-right)
-- **Tools**: `抚摸` (pet) · `炸毛` (ruffle) · `梳毛` (comb) · `激光` (laser dot chase) · `毛球` (toss yarn ball)
-- **Keys**: `1–7` actions · `N` toggle Day / Cozy Night Lamp
+## 核心升级（v3.0）
+- **28 层柔和 Alpha 混合体积毛发（`cat_v3.wgsl`）**：彻底淘汰硬 `discard` 砂纸噪点，改用各向异性 3D 休止空间毛簇 + 高斯羽化软边缘 + Marschner 双高光 + `LL-016` 逆光耳廓与尾巴金色次表面透射；白胸围与白手套保持自然洁白不泛黄。
+- **512² GPU Ping-Pong 持久毛流记忆（`fur_step_v3.wgsl`）**：支持「抚摸 / 炸毛 / 梳毛 / 抚平」，逆毛揉压留下立体蓬松分缝，顺毛梳理抚平泛出丝光，使用亚 LSB 死区衰减保证静置零 8-bit 残影。
+- **32 根骨骼 + 9 组 Blender 验证真实 glTF AnimationClips**：`idle`、`walk`、`trot`、`sit`、`stretch`、`belly`、`groom`、`knead`（踩奶）、`sleep`（含平滑闭眼与呼吸），全动作逐帧顶点接地校准（无悬空）。
+- **12 根纤细弯曲 3D 胡须 + 独立眼睑 + 动态瞳孔**：结合 Cycles 实景客厅等距柱状反射（`room_env_day.png` / `room_env_night.png`）与窗棂高光点；昼夜/逗猫时瞳孔自动缩放，抚摸时触发温柔慢眨眼。
+- **真实 CC0 北欧暖光客厅（Poly Haven）**：`Sofa_01`、针织毛毯与抱枕、流苏羊毛编织地毯、柔软焦糖摇粒绒猫窝、百褶古铜落地灯、透光白纱帘、双格窗棂投影、陶土盆栽、茶几书本茶杯花瓶、三色平滑缠绕毛线球与无状态阳光微尘/暖心微光粒子。
+- **3 种光线氛围 + 空间 WebAudio 拟音**：午后阳光 / 黄昏金光 / 静谧暖夜台灯切换（按键 `N`），搭配呼噜震动、抚摸刷毛、问候咕噜声、肉垫踩毯声与毛线球弹跳声。
+- **资源构成**：纯静态托管，无外部 CDN，资产总体积约 `~15.6 MB`（`room_v3.glb` `8.86 MB`、`hero_cat_v3.glb` `2.08 MB`、`yarn_ball_v3.glb` `0.92 MB`）。
 
-## Asset Credits
-- Base domestic shorthair cat mesh derived from **Grab3D** (`CC0` Public Domain), welded into a watertight manifold, recolored to golden-ginger orange tabby, decimated to `20k` tris, and custom-rigged with 30 bones in Blender 4.2.
-- All WebGPU/WGSL rendering, shell fur, physics, living room geometry, post-processing, and audio are zero-dependency original code.
-- Requires a WebGPU-capable browser (Chrome / Edge / Safari 18+).
+## 交互操作
+- 拖动空白处 360° 环绕，滚轮拉近看胡须与瞳孔反射
+- 在猫身上拖动：抚摸 / 炸毛 / 梳毛（工具栏右上角切换）
+- 点击地毯唤猫走来，点击窗边猫窝或「去猫窝」按钮让它去窝里睡
+- 切换「激光」引导追逐红点，切换「毛球」抛掷三色编织毛线球互动
+- 快捷键：`1-8` 切换动作、`N` 切换午后/黄昏/暖夜、`M` 静音切换
+
+## 开源资产致谢
+- Cat base mesh: Grab3D CC0 (`cat-light.glb`)
+- Living room scanned furniture & PBR materials: Poly Haven CC0 (`Sofa_01`, `modern_coffee_table_01`, `ceramic_vase_01`, `calathea_orbifolia_01`, `herringbone_parquet`, `wool_boucle`, `clay_plaster`, `rough_linen`)

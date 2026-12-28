@@ -4,62 +4,86 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
   <link rel="icon" href="data:," />
-  <title>橘猫 3D — 原生 WebGPU 体积毛发自由互动</title>
+  <title>橘猫 3D — 午后暖光里的陪伴</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
-    html, body { width: 100%; height: 100%; overflow: hidden; background: #14110f; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; color: #f6efe6; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden; background: #1a1511;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      color: #f8f1e8;
+    }
     #gpuCanvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
     #gpuCanvas:active { cursor: grabbing; }
 
     .glass {
-      background: rgba(24, 20, 17, 0.56);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border: 1px solid rgba(255, 232, 198, 0.16);
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.34);
+      background: rgba(28, 22, 18, 0.44);
+      backdrop-filter: blur(18px) saturate(130%);
+      -webkit-backdrop-filter: blur(18px) saturate(130%);
+      border: 1px solid rgba(255, 236, 206, 0.16);
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 245, 228, 0.08);
     }
 
-    .hud-tl { position: fixed; top: 16px; left: 16px; display: flex; align-items: center; gap: 10px; z-index: 10; }
+    .hud-tl { position: fixed; top: 16px; left: 16px; display: flex; align-items: center; gap: 8px; z-index: 10; }
     .brand-pill { padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; letter-spacing: 0.02em; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
-    .status-pill { padding: 7px 12px; border-radius: 999px; font-size: 12px; color: #fde6c0; }
+    .warm-dot { width: 8px; height: 8px; border-radius: 50%; background: #f6ad55; box-shadow: 0 0 10px rgba(246, 173, 85, 0.85); transition: transform 0.3s ease; }
+    .warm-dot.purring { animation: purrPulse 1.4s ease-in-out infinite; }
+    @keyframes purrPulse { 0%, 100% { transform: scale(1); opacity: 0.9; } 50% { transform: scale(1.38); opacity: 1; } }
 
-    .hud-tr { position: fixed; top: 16px; right: 16px; display: flex; gap: 6px; z-index: 10; flex-wrap: wrap; justify-content: flex-end; max-width: 62vw; }
+    .status-pill { padding: 7px 12px; border-radius: 999px; font-size: 12px; color: #fce8cb; display: flex; align-items: center; gap: 6px; }
+    .heart-bar { width: 36px; height: 4px; border-radius: 99px; background: rgba(255, 236, 206, 0.18); overflow: hidden; }
+    .heart-fill { height: 100%; width: 48%; background: linear-gradient(90deg, #f6ad55, #fbd38d); border-radius: 99px; transition: width 0.4s ease; }
+
+    .hud-tr { position: fixed; top: 16px; right: 16px; display: flex; gap: 6px; z-index: 10; align-items: center; flex-wrap: wrap; justify-content: flex-end; max-width: 66vw; }
     .tool-btn, .icon-btn, .act-btn {
-      border: none; background: transparent; color: #efe4d6; cursor: pointer;
-      font-family: inherit; font-size: 12px; transition: all 0.18s ease;
+      border: none; background: transparent; color: #f2e6d6; cursor: pointer;
+      font-family: inherit; font-size: 12px; transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .tool-bar { display: flex; gap: 4px; padding: 4px; border-radius: 999px; }
+    .tool-bar { display: flex; gap: 3px; padding: 4px; border-radius: 999px; }
     .tool-btn { padding: 6px 11px; border-radius: 999px; white-space: nowrap; }
-    .tool-btn:hover, .act-btn:hover { background: rgba(255, 232, 198, 0.12); }
-    .tool-btn.active, .act-btn.active { background: rgba(245, 166, 66, 0.86); color: #1b1208; font-weight: 600; box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35); }
-    .icon-btn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; }
-    .icon-btn.active { background: rgba(245, 166, 66, 0.32); border-color: rgba(255, 210, 125, 0.65); }
+    .tool-btn:hover, .act-btn:hover, .icon-btn:hover { background: rgba(255, 236, 206, 0.13); }
+    .tool-btn.active, .act-btn.active {
+      background: linear-gradient(135deg, rgba(246, 178, 88, 0.92), rgba(235, 148, 56, 0.92));
+      color: #201307; font-weight: 600;
+      box-shadow: 0 2px 12px rgba(245, 158, 11, 0.32);
+    }
+    .icon-btn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; }
+    .icon-btn.active { background: rgba(246, 173, 85, 0.34); border-color: rgba(255, 218, 148, 0.6); }
 
     .hud-bc {
       position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
-      display: flex; gap: 4px; padding: 5px 8px; border-radius: 999px; z-index: 10;
+      display: flex; gap: 3px; padding: 5px 7px; border-radius: 999px; z-index: 10;
       max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none;
     }
     .hud-bc::-webkit-scrollbar { display: none; }
-    .act-btn { padding: 7px 13px; border-radius: 999px; white-space: nowrap; font-size: 12.5px; }
+    .act-btn { padding: 7px 12px; border-radius: 999px; white-space: nowrap; font-size: 12px; }
 
     .hint-bl {
-      position: fixed; bottom: 18px; left: 16px; font-size: 11px; color: rgba(245, 232, 212, 0.56);
+      position: fixed; bottom: 18px; left: 16px; font-size: 11px; color: rgba(252, 242, 228, 0.86);
+      background: rgba(28, 22, 18, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(255, 236, 206, 0.12);
       z-index: 5; pointer-events: none;
     }
     #loadingOverlay, #fallbackMsg {
       position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      background: #16120f; z-index: 100; font-size: 14px; color: #f6e7d1; text-align: center; padding: 24px;
+      background: radial-gradient(circle at 50% 42%, #2b211a 0%, #16110e 100%); z-index: 100;
+      font-size: 14px; color: #f6e7d1; text-align: center; padding: 24px; gap: 14px;
     }
+    .spinner {
+      width: 32px; height: 32px; border-radius: 50%;
+      border: 2.5px solid rgba(255, 220, 170, 0.18); border-top-color: #f6ad55;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
     #fallbackMsg { display: none; }
-    @media (max-width: 720px) {
+
+    @media (max-width: 760px) {
       .hint-bl { display: none; }
       .hud-tl { top: 10px; left: 10px; gap: 6px; }
       .brand-pill { padding: 5px 10px; font-size: 11.5px; }
       .status-pill { padding: 5px 9px; font-size: 11px; }
-      .hud-tr { top: 48px; left: 10px; right: 10px; max-width: none; justify-content: space-between; align-items: center; }
-      .tool-bar { padding: 3px; gap: 2px; }
+      .heart-bar { width: 24px; }
+      .hud-tr { top: 48px; left: 10px; right: 10px; max-width: none; justify-content: space-between; }
+      .tool-bar { padding: 3px; gap: 1px; }
       .tool-btn { padding: 5px 8px; font-size: 11px; }
       .icon-btn { width: 30px; height: 30px; font-size: 13px; }
       .act-btn { padding: 6px 10px; font-size: 11.5px; }
@@ -71,36 +95,45 @@
   <canvas id="gpuCanvas"></canvas>
 
   <div class="hud-tl">
-    <div class="glass brand-pill"><span class="dot"></span><span>橘猫 3D · WebGPU</span></div>
-    <div class="glass status-pill" id="statusPill">放松发呆</div>
+    <div class="glass brand-pill"><span class="warm-dot" id="purrDot"></span><span>橘猫 · 午后客厅</span></div>
+    <div class="glass status-pill">
+      <span id="statusPill">放松发呆</span>
+      <span class="heart-bar" title="亲密度"><span class="heart-fill" id="heartFill"></span></span>
+    </div>
   </div>
 
   <div class="hud-tr">
     <div class="glass tool-bar">
-      <button class="tool-btn active" data-tool="pet" title="抚摸并揉压毛发">抚摸</button>
-      <button class="tool-btn" data-tool="ruffle" title="逆毛拨蓬松">炸毛</button>
+      <button class="tool-btn active" data-tool="pet" title="温柔抚摸">抚摸</button>
+      <button class="tool-btn" data-tool="ruffle" title="逆毛揉蓬松">炸毛</button>
       <button class="tool-btn" data-tool="comb" title="顺毛梳理光泽">梳毛</button>
-      <button class="tool-btn" data-tool="laser" title="红点激光追逐">激光</button>
-      <button class="tool-btn" data-tool="yarn" title="抛掷毛线球">毛球</button>
+      <button class="tool-btn" data-tool="laser" title="红点逗猫">激光</button>
+      <button class="tool-btn" data-tool="yarn" title="丢毛线球">毛球</button>
     </div>
-    <button class="glass icon-btn" id="btnResetFur" title="抚平毛发" aria-label="抚平毛发"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-    <button class="glass icon-btn" id="btnResetCam" title="重置视角" aria-label="重置视角"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg></button>
-    <button class="glass icon-btn" id="btnNight" title="昼夜灯光切换 (N)" aria-label="昼夜切换">☀️</button>
+    <button class="glass icon-btn" id="btnResetFur" title="抚平毛发" aria-label="抚平毛发"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    <button class="glass icon-btn" id="btnAudio" title="声音开关 (M)" aria-label="声音开关">🔊</button>
+    <button class="glass icon-btn" id="btnResetCam" title="重置视角" aria-label="重置视角"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg></button>
+    <button class="glass icon-btn" id="btnMood" title="光线氛围切换: 午后 / 黄昏 / 暖夜 (N)" aria-label="光线切换">☀️</button>
   </div>
 
-  <div class="hint-bl">拖动空白旋转 360° · 滚轮贴近看鼻头 · 点地毯召唤走动 · 拖动猫身撸毛</div>
+  <div class="hint-bl">拖动空白环绕 · 滚轮贴近看胡须 · 点地毯/猫窝唤它走过去 · 拖动猫身撸毛呼噜</div>
 
   <div class="glass hud-bc">
     <button class="act-btn active" data-action="idle">站立</button>
-    <button class="act-btn" data-action="walk">走动</button>
+    <button class="act-btn" data-action="walk">散步</button>
     <button class="act-btn" data-action="sit">坐下</button>
     <button class="act-btn" data-action="stretch">伸懒腰</button>
     <button class="act-btn" data-action="belly">翻肚皮</button>
-    <button class="act-btn" data-action="groom">舔爪</button>
+    <button class="act-btn" data-action="groom">洗脸</button>
+    <button class="act-btn" data-action="knead">踩奶</button>
     <button class="act-btn" data-action="sleep">呼噜睡</button>
+    <button class="act-btn" id="btnBed" title="走去窗边猫窝里睡">去猫窝</button>
   </div>
 
-  <div id="loadingOverlay">正在加载 3D 橘猫与 18 层体积毛发着色器…</div>
+  <div id="loadingOverlay">
+    <div class="spinner"></div>
+    <div id="loadingText">正在布置午后客厅与橘猫软毛…</div>
+  </div>
   <div id="fallbackMsg"></div>
   <script type="module" src="./src/main.js"></script>
 </body>

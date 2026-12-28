@@ -1,0 +1,201 @@
+{
+  "version": "3.0",
+  "coordSystem": "glTF Y-up right-handed",
+  "blenderToGltf": "(x, y, z) -> (x, z, -y)",
+  "envMapping": {
+    "format": "equirectangular sRGB PNG 512x256 (row 0 = top zenith +Y)",
+    "wgslLookup": "let u = atan2(d.x, -d.z) / (2.0 * PI) + 0.5; let v = 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI;"
+  },
+  "probeCenter": [
+    0.0,
+    0.3,
+    -0.05
+  ],
+  "day": {
+    "ambientCube": {
+      "+X": [
+        1.75616,
+        1.39252,
+        0.96847
+      ],
+      "-X": [
+        2.25599,
+        1.85485,
+        1.30284
+      ],
+      "+Y": [
+        0.82882,
+        0.62455,
+        0.40529
+      ],
+      "-Y": [
+        3.60431,
+        2.9759,
+        2.11193
+      ],
+      "+Z": [
+        1.56381,
+        1.2535,
+        0.87034
+      ],
+      "-Z": [
+        1.85239,
+        1.48729,
+        1.03656
+      ]
+    },
+    "avgRadiance": 397.0853,
+    "envMap": "room_env_day.png",
+    "sunDir": [
+      -0.91729,
+      0.38553,
+      -0.09971
+    ],
+    "sunColor": [
+      1.0,
+      0.89,
+      0.72
+    ],
+    "lampPower": 0.15
+  },
+  "night": {
+    "ambientCube": {
+      "+X": [
+        0.27603,
+        0.17652,
+        0.14577
+      ],
+      "-X": [
+        0.63329,
+        0.37848,
+        0.23971
+      ],
+      "+Y": [
+        0.41594,
+        0.22331,
+        0.10739
+      ],
+      "-Y": [
+        0.45797,
+        0.32323,
+        0.29518
+      ],
+      "+Z": [
+        0.30868,
+        0.18833,
+        0.14058
+      ],
+      "-Z": [
+        0.50937,
+        0.30057,
+        0.18787
+      ]
+    },
+    "avgRadiance": 74.41814,
+    "envMap": "room_env_night.png",
+    "moonDir": [
+      -0.91729,
+      0.38553,
+      -0.09971
+    ],
+    "moonColor": [
+      0.4,
+      0.56,
+      1.0
+    ],
+    "lampPower": 1.0
+  },
+  "rugTopY": 0.012,
+  "rugBounds": {
+    "minX": -1.475,
+    "maxX": 1.475,
+    "minZ": -1.225,
+    "maxZ": 1.125,
+    "topY": 0.012
+  },
+  "catBedCenter": [
+    -0.98,
+    0.064,
+    -0.72
+  ],
+  "catBedOuterRadius": 0.3,
+  "catBedInnerRadius": 0.195,
+  "catBedEntryDir": [
+    0.76714,
+    0.0,
+    0.64148
+  ],
+  "lampPos": [
+    -1.7,
+    0.0,
+    -1.18
+  ],
+  "lampBulbPos": [
+    -1.7,
+    1.05,
+    -1.18
+  ],
+  "windowCenter": [
+    -2.76,
+    1.46,
+    -0.35
+  ],
+  "windowDir": [
+    -0.91729,
+    0.38553,
+    -0.09971
+  ],
+  "sofaBounds": {
+    "min": [
+      -0.84836,
+      0.0,
+      -1.87523
+    ],
+    "max": [
+      0.84836,
+      0.86,
+      -1.16477
+    ]
+  },
+  "coffeeTableBounds": {
+    "min": [
+      0.72476,
+      0.012,
+      -0.93911
+    ],
+    "max": [
+      1.445,
+      0.29107,
+      0.01911
+    ]
+  },
+  "coffeeTableTopY": 0.2911,
+  "heroCamPos": [
+    0.42,
+    0.88,
+    2.25
+  ],
+  "heroCamTarget": [
+    -0.06,
+    0.6,
+    -0.65
+  ],
+  "heroCamFovHDeg": 69.39,
+  "heroCamFovVDeg": 42.55,
+  "wideCamPos": [
+    1.68,
+    1.24,
+    2.62
+  ],
+  "wideCamTarget": [
+    -0.36,
+    0.72,
+    -0.66
+  ],
+  "materialTags": {
+    "sheerCurtain": "SheerCurtain",
+    "lampShade": "LampShade",
+    "windowGlass": "WindowGlass",
+    "windowSky": "WindowSky"
+  }
+}
