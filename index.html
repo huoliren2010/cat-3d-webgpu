@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <link rel="icon" href="data:," />
+  <title>橘猫 3D — 原生 WebGPU 体积毛发自由互动</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #14110f; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; color: #f6efe6; }
+    #gpuCanvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+    #gpuCanvas:active { cursor: grabbing; }
+
+    .glass {
+      background: rgba(24, 20, 17, 0.56);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 232, 198, 0.16);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.34);
+    }
+
+    .hud-tl { position: fixed; top: 16px; left: 16px; display: flex; align-items: center; gap: 10px; z-index: 10; }
+    .brand-pill { padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; letter-spacing: 0.02em; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+    .status-pill { padding: 7px 12px; border-radius: 999px; font-size: 12px; color: #fde6c0; }
+
+    .hud-tr { position: fixed; top: 16px; right: 16px; display: flex; gap: 6px; z-index: 10; flex-wrap: wrap; justify-content: flex-end; max-width: 62vw; }
+    .tool-btn, .icon-btn, .act-btn {
+      border: none; background: transparent; color: #efe4d6; cursor: pointer;
+      font-family: inherit; font-size: 12px; transition: all 0.18s ease;
+    }
+    .tool-bar { display: flex; gap: 4px; padding: 4px; border-radius: 999px; }
+    .tool-btn { padding: 6px 11px; border-radius: 999px; white-space: nowrap; }
+    .tool-btn:hover, .act-btn:hover { background: rgba(255, 232, 198, 0.12); }
+    .tool-btn.active, .act-btn.active { background: rgba(245, 166, 66, 0.86); color: #1b1208; font-weight: 600; box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35); }
+    .icon-btn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; }
+    .icon-btn.active { background: rgba(245, 166, 66, 0.32); border-color: rgba(255, 210, 125, 0.65); }
+
+    .hud-bc {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 4px; padding: 5px 8px; border-radius: 999px; z-index: 10;
+      max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none;
+    }
+    .hud-bc::-webkit-scrollbar { display: none; }
+    .act-btn { padding: 7px 13px; border-radius: 999px; white-space: nowrap; font-size: 12.5px; }
+
+    .hint-bl {
+      position: fixed; bottom: 18px; left: 16px; font-size: 11px; color: rgba(245, 232, 212, 0.56);
+      z-index: 5; pointer-events: none;
+    }
+    #loadingOverlay, #fallbackMsg {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: #16120f; z-index: 100; font-size: 14px; color: #f6e7d1; text-align: center; padding: 24px;
+    }
+    #fallbackMsg { display: none; }
+    @media (max-width: 720px) {
+      .hint-bl { display: none; }
+      .hud-tl { top: 10px; left: 10px; gap: 6px; }
+      .brand-pill { padding: 5px 10px; font-size: 11.5px; }
+      .status-pill { padding: 5px 9px; font-size: 11px; }
+      .hud-tr { top: 48px; left: 10px; right: 10px; max-width: none; justify-content: space-between; align-items: center; }
+      .tool-bar { padding: 3px; gap: 2px; }
+      .tool-btn { padding: 5px 8px; font-size: 11px; }
+      .icon-btn { width: 30px; height: 30px; font-size: 13px; }
+      .act-btn { padding: 6px 10px; font-size: 11.5px; }
+      .hud-bc { bottom: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gpuCanvas"></canvas>
+
+  <div class="hud-tl">
+    <div class="glass brand-pill"><span class="dot"></span><span>橘猫 3D · WebGPU</span></div>
+    <div class="glass status-pill" id="statusPill">放松发呆</div>
+  </div>
+
+  <div class="hud-tr">
+    <div class="glass tool-bar">
+      <button class="tool-btn active" data-tool="pet" title="抚摸并揉压毛发">抚摸</button>
+      <button class="tool-btn" data-tool="ruffle" title="逆毛拨蓬松">炸毛</button>
+      <button class="tool-btn" data-tool="comb" title="顺毛梳理光泽">梳毛</button>
+      <button class="tool-btn" data-tool="laser" title="红点激光追逐">激光</button>
+      <button class="tool-btn" data-tool="yarn" title="抛掷毛线球">毛球</button>
+    </div>
+    <button class="glass icon-btn" id="btnResetFur" title="抚平毛发" aria-label="抚平毛发"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    <button class="glass icon-btn" id="btnResetCam" title="重置视角" aria-label="重置视角"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg></button>
+    <button class="glass icon-btn" id="btnNight" title="昼夜灯光切换 (N)" aria-label="昼夜切换">☀️</button>
+  </div>
+
+  <div class="hint-bl">拖动空白旋转 360° · 滚轮贴近看鼻头 · 点地毯召唤走动 · 拖动猫身撸毛</div>
+
+  <div class="glass hud-bc">
+    <button class="act-btn active" data-action="idle">站立</button>
+    <button class="act-btn" data-action="walk">走动</button>
+    <button class="act-btn" data-action="sit">坐下</button>
+    <button class="act-btn" data-action="stretch">伸懒腰</button>
+    <button class="act-btn" data-action="belly">翻肚皮</button>
+    <button class="act-btn" data-action="groom">舔爪</button>
+    <button class="act-btn" data-action="sleep">呼噜睡</button>
+  </div>
+
+  <div id="loadingOverlay">正在加载 3D 橘猫与 18 层体积毛发着色器…</div>
+  <div id="fallbackMsg"></div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
