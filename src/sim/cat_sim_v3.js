@@ -34,6 +34,22 @@ function qSlerp(a, b, t) {
   return [a[0]*wa + bx*wb, a[1]*wa + by*wb, a[2]*wa + bz*wb, a[3]*wa + bw*wb];
 }
 
+function qConj(q) {
+  return [-q[0], -q[1], -q[2], q[3]];
+}
+
+function qToVec(q, v) {
+  // Rotate v by unit quaternion q
+  const tx = 2 * (q[1]*v[2] - q[2]*v[1]);
+  const ty = 2 * (q[2]*v[0] - q[0]*v[2]);
+  const tz = 2 * (q[0]*v[1] - q[1]*v[0]);
+  return [
+    v[0] + q[3]*tx + (q[1]*tz - q[2]*ty),
+    v[1] + q[3]*ty + (q[2]*tx - q[0]*tz),
+    v[2] + q[3]*tz + (q[0]*ty - q[1]*tx),
+  ];
+}
+
 function qFromAxisAngle(ax, ay, az, rad) {
   const s = Math.sin(rad * 0.5);
   const l = Math.hypot(ax, ay, az) || 1;
@@ -169,6 +185,17 @@ export class CatSimV3 {
     this.earTwitchR = 0.0;
     this.headYaw = 0.0;
     this.headPitch = 0.0;
+    this.headRoll = 0.0;
+    this.headYawVel = 0.0;
+    this.headPitchVel = 0.0;
+    this.headRollVel = 0.0;
+    this.gazeTimer = 1.6;
+    this.gazeMode = 'camera'; // 'camera' | 'left' | 'right' | 'window' | 'yarn' | 'bed' | 'floor' | 'custom' | 'hover'
+    this.gazeCustomPos = null;
+    this.gazeManualAngles = null; // optional [yaw, pitch, roll] for QA / direct cues
+    this.hoverPos = null;
+    this.hoverTimer = 0.0;
+    this.curWorldQ = this.bones.map(() => [0, 0, 0, 1]);
     this.meowCooldown = 0.0;
     this.greetingHearts = 0.0;
 
@@ -236,11 +263,63 @@ export class CatSimV3 {
     }
   }
 
+  setHoverTarget(pt) {
+    if (pt) {
+      this.hoverPos = pt;
+      this.hoverTimer = 1.8;
+    }
+  }
+
+  triggerCuriosity() {
+    const pick = ['left', 'right', 'window', 'camera'][Math.floor(Math.random() * 4)];
+    this.gazeMode = pick;
+    this.gazeTimer = 2.6 + Math.random() * 1.4;
+    this.gazeManualAngles = null;
+    if (pick === 'left') this.earTwitchL = 1.0;
+    else if (pick === 'right') this.earTwitchR = 1.0;
+  }
+
+  setGazeTarget(mode, pos = null) {
+    this.gazeMode = mode;
+    this.gazeCustomPos = pos;
+    this.gazeManualAngles = null;
+    this.gazeTimer = 8.0;
+  }
+
+  setHeadAngles(yawRad, pitchRad = 0, rollRad = 0) {
+    this.gazeManualAngles = [yawRad, pitchRad, rollRad];
+    this.headYaw = yawRad; this.headPitch = pitchRad; this.headRoll = rollRad;
+    this.headYawVel = 0; this.headPitchVel = 0; this.headRollVel = 0;
+    this._evaluateRig(this.clips[this.clipName], 1.0);
+  }
+
+  clearHeadAngles() {
+    this.gazeManualAngles = null;
+  }
+
+  _pickNextGaze() {
+    const r = Math.random();
+    if (r < 0.24) this.gazeMode = 'camera';
+    else if (r < 0.44) this.gazeMode = 'left';
+    else if (r < 0.64) this.gazeMode = 'right';
+    else if (r < 0.76) this.gazeMode = 'window';
+    else if (r < 0.88) this.gazeMode = 'yarn';
+    else if (r < 0.95) this.gazeMode = 'bed';
+    else this.gazeMode = 'floor';
+    this.gazeTimer = 2.2 + Math.random() * 2.6;
+    if (this.gazeMode === 'left' || this.gazeMode === 'window') this.earTwitchL = Math.max(this.earTwitchL, 0.75);
+    else if (this.gazeMode === 'right' || this.gazeMode === 'yarn') this.earTwitchR = Math.max(this.earTwitchR, 0.75);
+  }
+
+  // Turn head FIRST toward destination before steering body forward!
   walkTo(x, z, finishAction = 'sit') {
     const cx = Math.max(-1.12, Math.min(1.08, x));
     const cz = Math.max(-0.82, Math.min(0.84, z));
     this.targetPos = [cx, cz];
     this.finishAction = finishAction;
+    this.gazeMode = 'custom';
+    this.gazeCustomPos = [cx, this.rugTopY + 0.14, cz];
+    this.gazeTimer = 2.8;
     if (this.action !== 'walk') this.setAction('walk');
   }
 
@@ -300,6 +379,8 @@ export class CatSimV3 {
       this.blinkProgress += (0.45 - this.blinkProgress) * Math.min(1, cdt * 3.5);
     } else if (this.action === 'belly') {
       this.blinkProgress += (0.38 - this.blinkProgress) * Math.min(1, cdt * 3.5);
+    } else if (this.action === 'pounce') {
+      this.blinkProgress += (0.0 - this.blinkProgress) * Math.min(1, cdt * 12.0);
     } else {
       this.blinkTimer -= cdt;
       if (this.blinkTimer <= 0) {
@@ -428,15 +509,83 @@ export class CatSimV3 {
     this.petting = Math.max(0, this.petting - cdt * 1.45);
     if (this.petting > 0.45) this.greetingHearts = Math.min(1.0, this.greetingHearts + cdt * 0.8);
 
-    // Soft Look-At tracking ONLY when alert/interactive (NEVER override carefully posed sleep/groom/belly/stretch/knead!)
-    const lookTgt = (this.tool === 'laser' && this.laser.active) ? this.laser.pos : (camPos || [0.6, 0.55, 1.4]);
-    const relYaw = angleWrap(Math.atan2(lookTgt[0] - this.pos[0], lookTgt[2] - this.pos[2]) - this.yaw);
-    const allowLook = (this.action === 'idle' || this.action === 'walk' || this.action === 'sit' || this.action === 'pounce');
-    const maxLook = allowLook ? 0.36 : 0.0;
-    this.headYaw += (Math.max(-maxLook, Math.min(maxLook, relYaw)) - this.headYaw) * Math.min(1.0, cdt * 4.2);
-    const dyHead = lookTgt[1] - (this.pos[1] + 0.34);
-    const maxPitch = allowLook ? 0.22 : 0.0;
-    this.headPitch += (Math.max(-maxPitch, Math.min(maxPitch, -dyHead * 0.38)) - this.headPitch) * Math.min(1.0, cdt * 4.0);
+    // Autonomous Feline Attention & Natural Head-Turning AI (never frozen at camera!)
+    // Uses true spring-damper physics + world-axis conjugation so Chest -> Neck -> Head -> Ears turn cleanly!
+    this.hoverTimer = Math.max(0, this.hoverTimer - cdt);
+    let tgtYaw = 0.0, tgtPitch = 0.0, tgtRoll = 0.0;
+    const catHeadOrigin = [this.pos[0], this.pos[1] + 0.34, this.pos[2]];
+
+    if (this.gazeManualAngles) {
+      [tgtYaw, tgtPitch, tgtRoll] = this.gazeManualAngles;
+    } else {
+      let yawLim = 0.68, pitchLim = 0.30, rollLim = 0.21;
+      let lookAtPos = null;
+      if (this.action === 'sleep') {
+        yawLim = 0.12; pitchLim = 0.08; rollLim = 0.08;
+        tgtYaw = 0.10 * Math.sin(this.time * 0.45);
+        tgtPitch = 0.06 * Math.sin(this.time * 0.35 + 0.5);
+      } else if (this.action === 'groom') {
+        // Gentle head freedom during pause phase between cheek wipes!
+        const gPh = (this.clipTime / 3.2) % 1.0;
+        const inPause = (gPh > 0.34 && gPh < 0.58) ? 1.0 : 0.18;
+        yawLim = 0.34 * inPause; pitchLim = 0.16 * inPause; rollLim = 0.12 * inPause;
+        lookAtPos = (camPos || [0.6, 0.55, 1.4]);
+      } else if (this.action === 'knead') {
+        yawLim = 0.40; pitchLim = 0.20; rollLim = 0.16;
+        tgtYaw = 0.26 * Math.sin(this.time * 0.82);
+        tgtRoll = 0.12 * Math.sin(this.time * 0.62 + 0.7);
+        if (this.petting > 0.2 && camPos) lookAtPos = camPos;
+      } else if (this.action === 'belly') {
+        yawLim = 0.42; pitchLim = 0.20; rollLim = 0.18;
+        lookAtPos = this.hoverTimer > 0.1 && this.hoverPos ? this.hoverPos : (camPos || [0.6, 0.55, 1.4]);
+      } else if (this.action === 'stretch') {
+        yawLim = 0.28; pitchLim = 0.16; rollLim = 0.12;
+        tgtYaw = 0.18 * Math.sin(this.time * 1.1);
+      } else {
+        // idle / sit / walk / pounce: rich autonomous curiosity + interactive target stealing!
+        if (this.tool === 'laser' && this.laser.active) {
+          lookAtPos = this.laser.pos;
+        } else if ((this.action === 'walk' || this.action === 'pounce') && this.targetPos) {
+          lookAtPos = [this.targetPos[0], this.rugTopY + 0.14, this.targetPos[1]];
+        } else if (this.hoverTimer > 0.15 && this.hoverPos) {
+          lookAtPos = this.hoverPos;
+        } else {
+          this.gazeTimer -= cdt;
+          if (this.gazeTimer <= 0) this._pickNextGaze();
+          if (this.gazeMode === 'camera') lookAtPos = camPos || [0.6, 0.55, 1.4];
+          else if (this.gazeMode === 'yarn') lookAtPos = this.yarn.pos;
+          else if (this.gazeMode === 'bed') lookAtPos = this.catBed;
+          else if (this.gazeMode === 'window') lookAtPos = [-1.6, 1.15, -0.4];
+          else if (this.gazeMode === 'custom' && this.gazeCustomPos) lookAtPos = this.gazeCustomPos;
+          else if (this.gazeMode === 'left') { tgtYaw = 0.56 + 0.10 * Math.sin(this.time * 0.9); tgtPitch = -0.05; tgtRoll = 0.15; }
+          else if (this.gazeMode === 'right') { tgtYaw = -0.56 + 0.10 * Math.sin(this.time * 0.9); tgtPitch = -0.04; tgtRoll = -0.14; }
+          else { tgtYaw = 0.16 * Math.sin(this.time * 0.8); tgtPitch = 0.24; tgtRoll = 0.06; } // sniff floor
+        }
+      }
+
+      if (lookAtPos) {
+        const relYaw = angleWrap(Math.atan2(lookAtPos[0] - catHeadOrigin[0], lookAtPos[2] - catHeadOrigin[2]) - this.yaw);
+        const horiz = Math.max(0.15, Math.hypot(lookAtPos[0] - catHeadOrigin[0], lookAtPos[2] - catHeadOrigin[2]));
+        const relPitch = -Math.atan2(lookAtPos[1] - catHeadOrigin[1], horiz) * 0.72;
+        tgtYaw = Math.max(-yawLim, Math.min(yawLim, relYaw));
+        tgtPitch = Math.max(-pitchLim, Math.min(pitchLim, relPitch));
+        // Charming subtle feline head tilt proportional to side curiosity!
+        tgtRoll = Math.max(-rollLim, Math.min(rollLim, tgtYaw * 0.24 + 0.05 * Math.sin(this.time * 0.7)));
+      } else {
+        tgtYaw = Math.max(-yawLim, Math.min(yawLim, tgtYaw));
+        tgtPitch = Math.max(-pitchLim, Math.min(pitchLim, tgtPitch));
+        tgtRoll = Math.max(-rollLim, Math.min(rollLim, tgtRoll));
+      }
+    }
+
+    // Critically-damped smooth spring so turns look organic & alive (zero robotic snap!)
+    const k = 28.0, damp = 10.6;
+    this.headYawVel += ((tgtYaw - this.headYaw) * k - this.headYawVel * damp) * cdt;
+    this.headPitchVel += ((tgtPitch - this.headPitch) * k - this.headPitchVel * damp) * cdt;
+    this.headRollVel += ((tgtRoll - this.headRoll) * k - this.headRollVel * damp) * cdt;
+    this.headYaw += this.headYawVel * cdt;
+    this.headPitch += this.headPitchVel * cdt;
+    this.headRoll += this.headRollVel * cdt;
 
     // Advance glTF AnimationClip clock & evaluate crossfade
     const clip = this.clips[this.clipName];
@@ -489,19 +638,58 @@ export class CatSimV3 {
       }
     }
 
-    // 4. Additive biological micro-life (head look-at, ear twitches, eyelid slow-blink!)
-    const applyAdd = (bname, rx, ry, rz) => {
+    // 4. Additive biological head-turning & ear swivel using EXACT parent-world quaternion conjugation!
+    // Fixes the v4 bug where Neck's diagonal rest axes & Head's local-Y (=nose!) turned yaw into sideways roll!
+    const refreshWorldQ = () => {
+      for (let i = 0; i < this.bones.length; i++) {
+        const p = this.bones[i].parent;
+        this.curWorldQ[i] = p >= 0 ? qNorm(qMul(this.curWorldQ[p], this.curQ[i])) : qNorm(this.curQ[i]);
+      }
+    };
+    const applyCatSpaceDelta = (bname, yawRad, pitchRad, rollRad, useBoneUp = false) => {
       const idx = this.boneIdx[bname];
       if (idx === undefined) return;
-      const dq = qMul(qFromAxisAngle(0, 1, 0, ry), qMul(qFromAxisAngle(1, 0, 0, rx), qFromAxisAngle(0, 0, 1, rz)));
-      this.curQ[idx] = qNorm(qMul(this.curQ[idx], dq));
+      refreshWorldQ();
+      const p = this.bones[idx].parent;
+      const qp = p >= 0 ? this.curWorldQ[p] : [0, 0, 0, 1];
+      let dqWorld;
+      if (useBoneUp) {
+        // Always derive anatomical UP/LEFT/NOSE from Head's exact rest basis (avoid Neck's diagonal local axes!)
+        const hIdx = this.boneIdx.Head !== undefined ? this.boneIdx.Head : idx;
+        const qw = this.curWorldQ[hIdx];
+        const axUp = qToVec(qw, [0, 0, -1]);     // Head anatomical UP (+Y rest)
+        const axLeft = qToVec(qw, [1, 0, 0]);    // Head anatomical LEFT (+X rest)
+        const axFwd = qToVec(qw, [0, 1, 0]);     // Head anatomical NOSE forward (+Z rest)
+        dqWorld = qMul(
+          qFromAxisAngle(axUp[0], axUp[1], axUp[2], yawRad),
+          qMul(
+            qFromAxisAngle(axLeft[0], axLeft[1], axLeft[2], pitchRad),
+            qFromAxisAngle(axFwd[0], axFwd[1], axFwd[2], rollRad)
+          )
+        );
+      } else {
+        // Upright cat-local frame: +X=cat left, +Y=UP, +Z=nose forward!
+        dqWorld = qMul(
+          qFromAxisAngle(0, 1, 0, yawRad),
+          qMul(qFromAxisAngle(1, 0, 0, pitchRad), qFromAxisAngle(0, 0, 1, rollRad))
+        );
+      }
+      const dqLocal = qMul(qConj(qp), qMul(dqWorld, qp));
+      this.curQ[idx] = qNorm(qMul(dqLocal, this.curQ[idx]));
     };
-    if (this.action === 'idle' || this.action === 'walk' || this.action === 'sit' || this.action === 'pounce') {
-      applyAdd('Neck', this.headPitch * 0.25, this.headYaw * 0.28, 0);
-      applyAdd('Head', this.headPitch * 0.45, this.headYaw * 0.48, 0);
+
+    const curledPose = (this.action === 'sleep' || this.action === 'belly');
+    if (!curledPose && (this.action === 'idle' || this.action === 'sit' || this.action === 'walk' || this.action === 'pounce' || this.action === 'knead')) {
+      applyCatSpaceDelta('Chest', this.headYaw * 0.12, this.headPitch * 0.08, 0, false);
     }
-    applyAdd('Ear_L', -this.earTwitchL * 0.26, 0, this.earTwitchL * 0.16);
-    applyAdd('Ear_R', -this.earTwitchR * 0.26, 0, -this.earTwitchR * 0.16);
+    applyCatSpaceDelta('Neck', this.headYaw * 0.34, this.headPitch * 0.32, this.headRoll * 0.24, curledPose);
+    applyCatSpaceDelta('Head', this.headYaw * 0.54, this.headPitch * 0.60, this.headRoll * 0.76, curledPose);
+
+    // Ears swivel subtly toward the active gaze side + spontaneous ear twitches!
+    const earLeadL = Math.max(0, this.headYaw) * 0.28 + this.earTwitchL * 0.26;
+    const earLeadR = Math.max(0, -this.headYaw) * 0.28 + this.earTwitchR * 0.26;
+    applyCatSpaceDelta('Ear_L', earLeadL, -this.earTwitchL * 0.18, this.earTwitchL * 0.12, curledPose);
+    applyCatSpaceDelta('Ear_R', -earLeadR, -this.earTwitchR * 0.18, -this.earTwitchR * 0.12, curledPose);
 
     // Eyelids are now rendered seamlessly inside cat_v3.wgsl fsBase (skip bone rotation on hidden CatEyelids mesh)
     if (false && this.boneIdx.Eyelid_L !== undefined) {

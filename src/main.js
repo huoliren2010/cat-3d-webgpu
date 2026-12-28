@@ -86,7 +86,7 @@ async function boot() {
     catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp,
     furStep, shadow, cat, whisker, eyelid, room, particles, post,
   ] = await Promise.all([
-    loadSceneGLB('assets/hero_cat_v4.glb'),
+    loadSceneGLB('assets/hero_cat_v5.glb'),
     loadSceneGLB('assets/room_v3.glb'),
     loadSceneGLB('assets/yarn_ball_v3.glb').catch(() => null),
     fetchJsonOpt('assets/room_probes.json'),
@@ -179,6 +179,12 @@ async function boot() {
     sim.laser.active = false;
 
     const hitCat = approxCatHit(ray, sim);
+    if (hitCat) {
+      sim.setHoverTarget(hitCat.pos);
+    } else if (!draggingOrbit) {
+      const fl = hitFloor(ray, sim.rugTopY);
+      if (fl) sim.setHoverTarget([fl[0], fl[1] + 0.12, fl[2]]);
+    }
     if (hitCat && (draggingFur || sim.tool === 'pet' || sim.tool === 'comb' || sim.tool === 'ruffle')) {
       const du = hitCat.u - lastUV[0], dv = hitCat.v - lastUV[1];
       const spd = Math.hypot(du, dv);
@@ -269,6 +275,7 @@ async function boot() {
     else if (e.key === '6') sim.setAction('groom');
     else if (e.key === '7') sim.setAction('knead');
     else if (e.key === '8') sim.setAction('sleep');
+    else if (e.key === 't' || e.key === 'T') sim.triggerCuriosity();
   });
 
   const statusEl = document.getElementById('statusPill');
@@ -289,6 +296,9 @@ async function boot() {
   window.cat3d = {
     setCamera(yaw, pitch, dist) { cam.yaw = cam.tgtYaw = yaw; cam.pitch = cam.tgtPitch = pitch; cam.dist = cam.tgtDist = dist; },
     setAction(act, instant = true) { sim.setAction(act, instant); syncUI(); },
+    setGazeTarget(mode, pos = null) { sim.setGazeTarget(mode, pos); },
+    setHeadAngles(yaw, pitch = 0, roll = 0) { sim.setHeadAngles(yaw, pitch, roll); },
+    clearHeadAngles() { sim.clearHeadAngles(); },
     setMood(m) {
       applyMood(m);
       renderer.nightMix = renderer.targetNight;
@@ -323,6 +333,10 @@ async function boot() {
         goldenMix: +renderer.goldenMix.toFixed(2),
         pupil: +sim.pupilDilation.toFixed(2),
         blink: +sim.blinkProgress.toFixed(2),
+        headYaw: +sim.headYaw.toFixed(3),
+        headPitch: +sim.headPitch.toFixed(3),
+        headRoll: +sim.headRoll.toFixed(3),
+        gazeMode: sim.gazeMode,
         frameIdx: renderer.frameIdx,
         adapterVendor: (adapter.info && adapter.info.vendor) || '',
         adapterArch: (adapter.info && adapter.info.architecture) || '',

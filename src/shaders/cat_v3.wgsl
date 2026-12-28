@@ -489,14 +489,15 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   var lidCover = 0.0;
   if (blinkAmt > 0.01 && eyeMask > 0.05) {
     let sweepLine = 1.06 - blinkAmt * 1.18;
-    lidCover = smoothstep(sweepLine - 0.14, sweepLine + 0.10, eyeV) * eyeMask;
-    // Soft fine ginger-apricot brow fur matching surrounding tabby coat (no bright pasted oval!)
-    let fg = valueNoise3(in.restPos * 380.0) * 0.16 + 0.92;
-    let lidFur = mix(vec3f(0.71, 0.46, 0.25), vec3f(0.80, 0.56, 0.34), eyeV) * fg;
+    let rawLid = smoothstep(sweepLine - 0.14, sweepLine + 0.10, eyeV);
+    // Softer outer socket feathering eliminates rounded halo ring in strong noon sunlight close-up!
+    lidCover = rawLid * eyeMask * smoothstep(0.08, 0.52, eyeGeo);
+    let fg = valueNoise3(in.restPos * 380.0) * 0.14 + 0.93;
+    let lidFur = mix(vec3f(0.79, 0.56, 0.34), vec3f(0.89, 0.67, 0.44), eyeV) * fg;
     // Cute gently curved happy-sleeping eyelash slit tucked near bottom lid!
     let curveY = 0.22 + 0.20 * eyeU * eyeU;
     let slitMask = exp(-pow((eyeV - curveY) / 0.068, 2.0)) * smoothstep(0.45, 0.90, blinkAmt);
-    let closedCol = mix(lidFur, vec3f(0.11, 0.065, 0.042), slitMask * 0.88);
+    let closedCol = mix(lidFur, vec3f(0.16, 0.095, 0.060), slitMask * 0.80);
     albAdj = mix(albAdj, closedCol, lidCover);
   }
 
