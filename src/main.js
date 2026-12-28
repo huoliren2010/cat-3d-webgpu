@@ -86,7 +86,7 @@ async function boot() {
     catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp,
     furStep, shadow, cat, whisker, eyelid, room, particles, post,
   ] = await Promise.all([
-    loadSceneGLB('assets/hero_cat_v3.glb'),
+    loadSceneGLB('assets/hero_cat_v4.glb'),
     loadSceneGLB('assets/room_v3.glb'),
     loadSceneGLB('assets/yarn_ball_v3.glb').catch(() => null),
     fetchJsonOpt('assets/room_probes.json'),

@@ -636,7 +636,7 @@ export class CatRendererV3 {
     cf[72]=pXP[0]; cf[73]=pXP[1]; cf[74]=pXP[2]; cf[75]=gd;
     cf[76]=pXN[0]; cf[77]=pXN[1]; cf[78]=pXN[2]; cf[79]=0;
     cf[80]=pYP[0]; cf[81]=pYP[1]; cf[82]=pYP[2]; cf[83]=0;
-    cf[84]=pYN[0]; cf[85]=pYN[1]; cf[86]=pYN[2]; cf[87]=0;
+    cf[84]=pYN[0]; cf[85]=pYN[1]; cf[86]=pYN[2]; cf[87]=sim.blinkProgress || 0.0;
     cf[88]=pZP[0]; cf[89]=pZP[1]; cf[90]=pZP[2]; cf[91]=0;
     cf[92]=pZN[0]; cf[93]=pZN[1]; cf[94]=pZN[2]; cf[95]=0;
     dev.queue.writeBuffer(this.catFrameBuf, 0, cf);
@@ -729,7 +729,7 @@ export class CatRendererV3 {
     }
     sp.setPipeline(this.shSkinPipe);
     sp.setBindGroup(0, this.shCatBG);
-    for (const cp of [...this.catBodyParts, ...this.catEyelidParts]) {
+    for (const cp of this.catBodyParts) {
       sp.setVertexBuffer(0, cp.vb);
       sp.setIndexBuffer(cp.ib, 'uint32');
       sp.drawIndexed(cp.indexCount);
@@ -762,8 +762,8 @@ export class CatRendererV3 {
       rp.drawIndexed(cp.indexCount);
     }
 
-    // 3c. Fur-Matched Blinking Eyelids
-    if (this.catEyelidParts.length > 0) {
+    // Eyelids now close seamlessly in cat_v3.wgsl fsBase over both exact emerald eyes (zero floating plastic bean!)
+    if (false && this.catEyelidParts.length > 0) {
       rp.setPipeline(this.eyelidPipe);
       rp.setBindGroup(0, this.eyelidBG);
       for (const ep of this.catEyelidParts) {

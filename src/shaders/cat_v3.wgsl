@@ -247,8 +247,15 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
   let tailPlush = mix(1.0, 1.38, smoothstep(-0.14, -0.22, pos.z) * smoothstep(0.21, 0.34, pos.y));
   let earTrans = smoothstep(0.34, 0.42, pos.y) * smoothstep(0.02, 0.055, abs(pos.x))
                * smoothstep(0.05, 0.11, pos.z) * (1.0 - smoothstep(0.17, 0.21, pos.z));
-  let faceScale = (1.0 - 0.72 * faceDist) * (1.0 - 0.96 * frontEyeZone) * (1.0 - 0.80 * chinCrease);
-  let faceKeep = (1.0 - 0.94 * frontEyeZone) * (1.0 - 0.76 * chinCrease);
+  // Exact rest-space almond eye socket masks (measured directly from hero_cat_v4.glb Z-buffer!)
+  // EYE_R (cat right, viewer left): (0.0708, 0.3418, 0.2392); EYE_L (cat left, viewer right): (0.0965, 0.3422, 0.2035)
+  let dEyeR = (pos - vec3f(0.0708, 0.3418, 0.2392)) / vec3f(0.0150, 0.0168, 0.0150);
+  let dEyeL = (pos - vec3f(0.0965, 0.3422, 0.2035)) / vec3f(0.0110, 0.0168, 0.0215);
+  let clearEyeR = 1.0 - smoothstep(0.68, 1.05, length(dEyeR));
+  let clearEyeL = 1.0 - smoothstep(0.68, 1.05, length(dEyeL));
+  let eyeShellClear = max(clearEyeR, clearEyeL);
+  let faceScale = (1.0 - 0.72 * faceDist) * (1.0 - 0.96 * frontEyeZone) * (1.0 - 0.80 * chinCrease) * (1.0 - 0.96 * eyeShellClear);
+  let faceKeep = (1.0 - 0.94 * frontEyeZone) * (1.0 - 0.76 * chinCrease) * (1.0 - 0.96 * eyeShellClear);
 
   // Soft-flesh dimple indentation under pointer petting/combing
   var indent = 0.0;
@@ -444,20 +451,53 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   let night = clamp(F.sunDir.w, 0.0, 1.0);
   let golden = clamp(F.probeXP.w, 0.0, 1.0);
 
-  // Subtle smooth dynamic pupil dilation inside golden-green eye iris ONLY (never affects white fur/nose!)
-  var albAdj = albSrgb;
-  let eyeMask = (1.0 - smoothstep(0.10, 0.42, furMask)) * (1.0 - smoothstep(0.06, 0.14, rough));
-  let isFrontEye = smoothstep(0.165, 0.195, in.restPos.z)
-                 * smoothstep(0.245, 0.285, in.restPos.y)
-                 * (1.0 - smoothstep(0.365, 0.405, in.restPos.y));
+  // Exact rest-space dual-eye masks measured from hero_cat_v4.glb Z-buffer (works for BOTH eyes even though
+  // hero_cat_mr.png omitted EYE_L completely and had rough~0.18 on EYE_R!).
+  let pR = in.restPos - vec3f(0.0708, 0.3418, 0.2392);
+  let nR = safeNorm(vec3f(0.55, 0.02, 0.83));
+  let tR = safeNorm(cross(vec3f(0.0, 1.0, 0.0), nR));
+  let eyeGeoR = (1.0 - smoothstep(0.72, 1.12, length(pR / vec3f(0.0155, 0.0172, 0.0155)))) * smoothstep(0.05, 0.38, dot(in.restNorm, nR));
+
+  let pL = in.restPos - vec3f(0.0965, 0.3422, 0.2035);
+  let nL = safeNorm(vec3f(0.92, -0.05, 0.38));
+  let tL = safeNorm(cross(vec3f(0.0, 1.0, 0.0), nL));
+  let eyeGeoL = (1.0 - smoothstep(0.72, 1.12, length(pL / vec3f(0.0115, 0.0172, 0.0225)))) * smoothstep(0.05, 0.38, dot(in.restNorm, nL));
+
+  let eyeGeo = max(eyeGeoR, eyeGeoL);
+  let isEyeL = step(eyeGeoR, eyeGeoL);
+  let eyeU = clamp(mix(dot(pR, tR) / 0.014, dot(pL, tL) / 0.016, isEyeL), -1.0, 1.0);
+  let eyeV = clamp((in.restPos.y - 0.328) / 0.028, 0.0, 1.0);
+
   let albLuma = luma3(albSrgb);
-  let isIrisHue = smoothstep(0.0, 0.06, albSrgb.g - albSrgb.b * 0.95) * (1.0 - smoothstep(0.18, 0.34, albSrgb.r - albSrgb.g));
+  let isIrisHue = smoothstep(0.015, 0.075, albSrgb.g - albSrgb.b * 0.96) * (1.0 - smoothstep(0.14, 0.28, albSrgb.r - albSrgb.g));
+  let isDarkPupil = 1.0 - smoothstep(0.11, 0.26, albLuma);
+  let isEyeTex = max(smoothstep(0.65, 0.25, furMask), max(isIrisHue, isDarkPupil));
+  let eyeMask = eyeGeo * smoothstep(0.10, 0.45, isEyeTex);
+
+  // Clean smooth pupil dilation (only kicks in above resting daylight dilate=0.25 so sunlit emerald eyes stay crystal clear!)
+  var albAdj = albSrgb;
   let dilate = clamp(F.furParams.w, 0.0, 1.0);
-  if (eyeMask > 0.2 && isFrontEye > 0.2 && isIrisHue > 0.1) {
-    // Expand darker velvety pupil smoothly inward-to-outward as pupilDilation grows!
-    let thresh = mix(0.14, 0.46, dilate);
-    let pupilExpand = smoothstep(thresh + 0.08, thresh - 0.06, albLuma) * eyeMask * isFrontEye * isIrisHue;
-    albAdj = mix(albAdj, vec3f(0.012, 0.010, 0.012), pupilExpand * 0.92);
+  let dilateOn = smoothstep(0.28, 0.55, dilate);
+  if (dilateOn > 0.01 && eyeMask > 0.15 && isIrisHue > 0.15) {
+    let thresh = mix(0.10, 0.40, dilate);
+    let pupilExpand = smoothstep(thresh + 0.06, thresh - 0.05, albLuma) * eyeMask * isIrisHue * dilateOn;
+    albAdj = mix(albAdj, vec3f(0.012, 0.010, 0.012), pupilExpand * 0.88);
+  }
+
+  // SEAMLESS dual-eye blinking & sleeping eyelid closure (zero floating plastic bean meshes!)
+  let blinkAmt = clamp(F.probeYN.w, 0.0, 1.0);
+  var lidCover = 0.0;
+  if (blinkAmt > 0.01 && eyeMask > 0.05) {
+    let sweepLine = 1.06 - blinkAmt * 1.18;
+    lidCover = smoothstep(sweepLine - 0.14, sweepLine + 0.10, eyeV) * eyeMask;
+    // Soft fine ginger-apricot brow fur matching surrounding tabby coat (no bright pasted oval!)
+    let fg = valueNoise3(in.restPos * 380.0) * 0.16 + 0.92;
+    let lidFur = mix(vec3f(0.71, 0.46, 0.25), vec3f(0.80, 0.56, 0.34), eyeV) * fg;
+    // Cute gently curved happy-sleeping eyelash slit tucked near bottom lid!
+    let curveY = 0.22 + 0.20 * eyeU * eyeU;
+    let slitMask = exp(-pow((eyeV - curveY) / 0.068, 2.0)) * smoothstep(0.45, 0.90, blinkAmt);
+    let closedCol = mix(lidFur, vec3f(0.11, 0.065, 0.042), slitMask * 0.88);
+    albAdj = mix(albAdj, closedCol, lidCover);
   }
 
   let baseLin = srgbToLin(albAdj);
@@ -479,8 +519,9 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   // Glossy Corneal Eyes & Wet Pink Nose real Cycles room reflections + window mullion catchlight!
   let noseMask = (1.0 - smoothstep(0.10, 0.42, furMask))
                * smoothstep(0.08, 0.16, rough)
-               * (1.0 - smoothstep(0.24, 0.40, rough));
-  let glossMask = clamp(eyeMask + noseMask * 0.85, 0.0, 1.0);
+               * (1.0 - smoothstep(0.24, 0.40, rough))
+               * (1.0 - eyeGeo);
+  let glossMask = clamp(eyeMask * (1.0 - lidCover) + noseMask * 0.85, 0.0, 1.0);
   if (glossMask > 0.02) {
     let ndv = clamp(dot(N, V), 0.0, 1.0);
     let f0 = mix(0.04, 0.032, eyeMask);
@@ -498,14 +539,15 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
     col += sunCol * pow(max(dot(N, safeNorm(V + Lsun)), 1e-5), specPow) * shadow * glossMask * (0.28 + 1.35 * fres);
     col += lampCol * pow(max(dot(N, safeNorm(V + Llamp)), 1e-5), specPow * 0.72) * glossMask * (0.25 + 1.45 * fres);
 
-    // Sunlit window mullion reflection catchlight inside glossy eyes!
-    if (eyeMask > 0.25) {
-      let catchW = evalWindowCatchlight(reflDir) * eyeMask;
+    // Sunlit window mullion reflection catchlight inside open glossy eyes (suppressed when eyelids close!)
+    let openEyeW = eyeMask * (1.0 - lidCover);
+    if (openEyeW > 0.25) {
+      let catchW = evalWindowCatchlight(reflDir) * openEyeW;
       let catchDay = mix(vec3f(1.85, 1.80, 1.72), vec3f(2.1, 1.55, 1.05), golden);
       let catchNight = vec3f(0.22, 0.32, 0.56);
       col += mix(catchDay, catchNight, night) * catchW * 0.85;
       // Cozy tiny amber lamp pinpoint glint in dark eyes
-      let lampCatch = pow(max(dot(reflDir, Llamp), 1e-5), 96.0) * eyeMask;
+      let lampCatch = pow(max(dot(reflDir, Llamp), 1e-5), 96.0) * openEyeW;
       col += vec3f(2.4, 1.45, 0.65) * lampCatch * clamp(F.lampPos.w, 0.0, 1.5);
     }
   }

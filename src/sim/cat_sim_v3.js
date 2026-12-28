@@ -213,8 +213,17 @@ export class CatSimV3 {
       this.clipName = nextClip;
       this.clipTime = 0.0;
       this.actionTimer = 0.0;
+      this.autoIdleSec = 0.0;
       this.blendSec = instant ? 0.001 : (name === 'sleep' ? 0.58 : (name === 'belly' ? 0.52 : 0.34));
       this.blendTimer = instant ? 1.0 : 0.0;
+      if (instant) {
+        if (name === 'sleep') this.blinkProgress = 1.0;
+        else if (name === 'knead') this.blinkProgress = 0.58;
+        else if (name === 'groom') this.blinkProgress = 0.45;
+        else if (name === 'belly') this.blinkProgress = 0.38;
+        else this.blinkProgress = 0.0;
+        this._evaluateRig(this.clips[this.clipName], 1.0);
+      }
     }
     if (name === 'walk' && !this.targetPos) {
       const ang = Math.random() * Math.PI * 2;
@@ -282,9 +291,15 @@ export class CatSimV3 {
     this.earTwitchL = Math.max(0, this.earTwitchL - cdt * 5.0);
     this.earTwitchR = Math.max(0, this.earTwitchR - cdt * 5.0);
 
-    // Authentic feline slow-blink cycle (eyes close smoothly when sleeping or affectionately slow-blinking!)
+    // Authentic feline slow-blink cycle & blissful squinting during sleep/knead/groom/belly
     if (this.action === 'sleep') {
-      this.blinkProgress += (1.0 - this.blinkProgress) * Math.min(1, cdt * 4.2);
+      this.blinkProgress += (1.0 - this.blinkProgress) * Math.min(1, cdt * 5.0);
+    } else if (this.action === 'knead') {
+      this.blinkProgress += (0.58 - this.blinkProgress) * Math.min(1, cdt * 3.5);
+    } else if (this.action === 'groom') {
+      this.blinkProgress += (0.45 - this.blinkProgress) * Math.min(1, cdt * 3.5);
+    } else if (this.action === 'belly') {
+      this.blinkProgress += (0.38 - this.blinkProgress) * Math.min(1, cdt * 3.5);
     } else {
       this.blinkTimer -= cdt;
       if (this.blinkTimer <= 0) {
@@ -413,13 +428,15 @@ export class CatSimV3 {
     this.petting = Math.max(0, this.petting - cdt * 1.45);
     if (this.petting > 0.45) this.greetingHearts = Math.min(1.0, this.greetingHearts + cdt * 0.8);
 
-    // Soft Look-At tracking toward camera or laser
+    // Soft Look-At tracking ONLY when alert/interactive (NEVER override carefully posed sleep/groom/belly/stretch/knead!)
     const lookTgt = (this.tool === 'laser' && this.laser.active) ? this.laser.pos : (camPos || [0.6, 0.55, 1.4]);
     const relYaw = angleWrap(Math.atan2(lookTgt[0] - this.pos[0], lookTgt[2] - this.pos[2]) - this.yaw);
-    const maxLook = (this.action === 'sleep' || this.action === 'groom') ? 0.08 : 0.48;
+    const allowLook = (this.action === 'idle' || this.action === 'walk' || this.action === 'sit' || this.action === 'pounce');
+    const maxLook = allowLook ? 0.36 : 0.0;
     this.headYaw += (Math.max(-maxLook, Math.min(maxLook, relYaw)) - this.headYaw) * Math.min(1.0, cdt * 4.2);
     const dyHead = lookTgt[1] - (this.pos[1] + 0.34);
-    this.headPitch += (Math.max(-0.26, Math.min(0.24, -dyHead * 0.42)) - this.headPitch) * Math.min(1.0, cdt * 4.0);
+    const maxPitch = allowLook ? 0.22 : 0.0;
+    this.headPitch += (Math.max(-maxPitch, Math.min(maxPitch, -dyHead * 0.38)) - this.headPitch) * Math.min(1.0, cdt * 4.0);
 
     // Advance glTF AnimationClip clock & evaluate crossfade
     const clip = this.clips[this.clipName];
@@ -479,15 +496,15 @@ export class CatSimV3 {
       const dq = qMul(qFromAxisAngle(0, 1, 0, ry), qMul(qFromAxisAngle(1, 0, 0, rx), qFromAxisAngle(0, 0, 1, rz)));
       this.curQ[idx] = qNorm(qMul(this.curQ[idx], dq));
     };
-    if (this.action !== 'sleep') {
+    if (this.action === 'idle' || this.action === 'walk' || this.action === 'sit' || this.action === 'pounce') {
       applyAdd('Neck', this.headPitch * 0.25, this.headYaw * 0.28, 0);
       applyAdd('Head', this.headPitch * 0.45, this.headYaw * 0.48, 0);
     }
     applyAdd('Ear_L', -this.earTwitchL * 0.26, 0, this.earTwitchL * 0.16);
     applyAdd('Ear_R', -this.earTwitchR * 0.26, 0, -this.earTwitchR * 0.16);
 
-    // Smooth upper-eyelid rotation for blinking on awake poses (sleep clip already bakes eyelids closed!)
-    if (this.action !== 'sleep' && this.action !== 'knead' && this.boneIdx.Eyelid_L !== undefined && this.blinkProgress > 0.005) {
+    // Eyelids are now rendered seamlessly inside cat_v3.wgsl fsBase (skip bone rotation on hidden CatEyelids mesh)
+    if (false && this.boneIdx.Eyelid_L !== undefined) {
       const lidIdxL = this.boneIdx.Eyelid_L;
       const lidIdxR = this.boneIdx.Eyelid_R;
       const bp = this.blinkProgress;

@@ -208,3 +208,12 @@
 - **治本修复**：1) 严格依据 Blender 右手定则与 Rest 偏移求解 grounding 参数并在每个 glTF 关键帧写 Root Z; 2) 对 BMLoop 原图 UV 采样精确识别虹膜/鼻尖/眉色并重构胡须脸部正交基; 3) 植物聚类按根部中位 XY 剔除离散株并配陶土花盆; 4) 用 Blender 原生 BEZIER round-bevel 曲线替代手工管帧; 5) 改用 28 层软 alpha 混合 3D 休止空间各向异性毛簇并配合 Cycles 探针+等距反射+AgX/Portra; 6) eyelid_v3.wgsl 对缺失 UV 做法线 fallback; 7) 强制逐张人工 high-res read_file 审查全部 17 镜后才发布
 - **回归验证**：Tesla T4 Xorg :99 PRIME 原生硬件 WebGPU 17 镜 (1920x1080 + 390x844)：59.4 FPS, 0 console/page/GPU 错误, 0.0% 过曝, night mean_luma=75.15, room_v3.glb=8.86 MB
 - **禁止反模式**：严禁跳过逐帧截图审查直接上线; 严禁在未核对 Rest Pose 偏移与右手定则前手猜骨骼欧拉角; 严禁对多实例扫描资产直接按总 bbox 居中; 严禁在无 UV 层网格的着色器中假设 uv.y 连续渐变; 严禁在 Blender 内置 Python 中依赖 PIL/Pillow
+
+### LL-022 | 2026-12-29 | 四足蒙皮权重过糊、非对称扫描资产双眼掩码失效与几何塑料眼睑豆片翻车
+- **影响范围**：cat-3d-webgpu v4.0 (build_cat_v4.py, cat_v3.wgsl, cat_sim_v3.js, renderer_v3.js)
+- **故障现象**：v3 坐姿鸭蹼/洗脸鸡翅/趴地青蛙睡；v4 首轮几何眼睑仅盖单眼且呈浮空橘色豆片；改用 MR 通道做着色器闭眼后双眼仍全睁；r2 切换 belly 时偶发旧帧 stretch
+- **根因层**：1) skin_smooth(sigma=0.042m, 18轮)将腿权重渗入胸腹，且盲猜欧拉角未做解析 2-Bone IK；2) 扫描猫头微偏右侧(+X~0.045m)，eye_detection 漏检右眼(R_verts=0)，hero_cat_mr.png 左眼区域 R=1.0 且右眼 G=0.177 被 rough<0.14 过滤；3) setAction(instant=true) 未立即 _evaluateRig 且未重置 autoIdleSec
+- **为何漏审**：v3 未做 9×4 多角度 + WebGPU 近景闭眼实机验收；r2 QA 未将 action/clipName/blink 写入逐帧报告且仅依赖 MR 通道假设对称眼位
+- **治本修复**：1) 收紧蒙皮(sigma=0.024m, 6轮+躯干四肢隔离)，用解析 2-Bone IK 重做 sit/groom/knead/walk/trot 并用 Ry(-84°) 做真侧卧卷睡；2) 对 hero_cat_v4.glb 做三角面 Z-buffer 采样精确测得双眼 3D rest 椭球 EYE_R(0.0708,0.3418,0.2392) 与 EYE_L(0.0965,0.3422,0.2035)，直接在 cat_v3.wgsl 中做无缝双眼毛色眼睑扫下+睫毛弧线并屏蔽闭眼高光/鼻尖高光，同时冻结闭眼/洗脸等姿态的 Look-At；3) setAction(instant=true) 同步求值骨骼矩阵并重置 autoIdleSec
+- **回归验证**：Tesla T4 Xorg :99 PRIME 硬件 WebGPU 19 帧全视角验收(59.6 FPS, 0 错误, 0.0% 过曝)：02/18 开眼清澈无噪点、03/19/14/15/16 双眼对称闭合、09 翻肚皮正确、17 手机 390×844 九键零裁切
+- **禁止反模式**：严禁假设扫描动物模型头颅对称居中于 X=0 或盲信自动烘焙的 MR 遮罩覆盖双眼；严禁在无 2-Bone IK 下盲调四足动物洗脸/坐姿欧拉角；严禁保留浮空单侧几何眼睑豆片
