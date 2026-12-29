@@ -116,7 +116,7 @@ function normProbeFace(p, fallback) {
 }
 
 export class CatRendererV3 {
-  constructor(canvas, device, ctx, swapFormat, catGlb, roomGlb, yarnGlb, shaders, assets = {}) {
+  constructor(canvas, device, ctx, swapFormat, catGlb, roomGlb, yarnGlb, shaders, assets = {}, cloudPropsGlb = null, treatGlb = null) {
     this.canvas = canvas;
     this.device = device;
     this.ctx = ctx;
@@ -159,7 +159,7 @@ export class CatRendererV3 {
     this.dayProbes = scaleProbe(rawDP, DEFAULT_DAY_PROBES, 0.44);
     this.nightProbes = scaleProbe(rawNP, DEFAULT_NIGHT_PROBES, 0.012);
 
-    // Samplers (sampLinear uses U=clamp, V=repeat for seamless cylindrical catRestCylUV belly wrap!)
+    // Samplers (sampFur uses U=clamp, V=repeat for seamless cylindrical catRestCylUV belly wrap!)
     this.sampLinear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'clamp-to-edge' });
     this.sampFur = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'repeat' });
     this.sampRepeat = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
@@ -191,11 +191,11 @@ export class CatRendererV3 {
     this.furViews = this.furTex.map((t) => t.createView());
     this.furCur = 0;
 
-    // Shared Cat uniform buffer (384B), skinning storage, Room uniform buffer (336B), Particle (144B), Post (48B), FurStep (48B)
+    // Shared Cat uniform buffer (384B), skinning storage, Room uniform buffer (352B), Particle (144B), Post (48B), FurStep (48B)
     this.catFrameData = new Float32Array(96);
     this.catFrameBuf = device.createBuffer({ size: 384, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.roomFrameData = new Float32Array(84);
-    this.roomFrameBuf = device.createBuffer({ size: 336, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.roomFrameData = new Float32Array(88);
+    this.roomFrameBuf = device.createBuffer({ size: 352, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.particleData = new Float32Array(36);
     this.particleBuf = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.postData = new Float32Array(12);
@@ -225,9 +225,17 @@ export class CatRendererV3 {
     this.tCatAlbedo = makeTexFromBitmap(device, assets.catAlbedoBmp || bodyAlbBmp, [230, 150, 82, 255]);
     this.tCatMR = makeTexFromBitmap(device, assets.catMrBmp || bodyMrBmp, [255, 192, 180, 255]);
 
-    // Upload Room & dynamic Yarn Ball static meshes
+    // Upload Room, Cloud-Cat Props (bowls, kibble, water, scratcher, front-wall TV) & dynamic Yarn/Treat meshes
     this.roomParts = roomGlb.parts.map((p) => this._uploadRoomPart(p, false));
+    this.cloudParts = cloudPropsGlb ? cloudPropsGlb.parts.map((p) => this._uploadRoomPart(p, false)) : [];
+    this.kibbleParts = this.cloudParts.filter((p) => p.isKibble);
+    this.waterParts = this.cloudParts.filter((p) => p.emKind === 5.0);
     this.yarnParts = yarnGlb ? yarnGlb.parts.map((p) => this._uploadRoomPart(p, true)) : [];
+    this.treatParts = treatGlb ? treatGlb.parts.map((p) => this._uploadRoomPart(p, true)) : [];
+    this._lastKibble = -1;
+    this._lastWater = -1;
+    this._furAccumDt = 0;
+    this.captureCallback = null;
 
     // Shadow uniform buffers (one per room/yarn part + one for cat!)
     this.shadowCatBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -305,7 +313,7 @@ export class CatRendererV3 {
         { binding: 1, resource: { buffer: this.skinBuf } },
       ],
     });
-    for (const rp of [...this.roomParts, ...this.yarnParts]) {
+    for (const rp of [...this.roomParts, ...this.cloudParts, ...this.yarnParts, ...this.treatParts]) {
       rp.shBG = device.createBindGroup({
         layout: this.shStaticPipe.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: { buffer: rp.shBuf } }],
@@ -349,7 +357,7 @@ export class CatRendererV3 {
         { binding: 5, resource: this.tEnvNight.createView() },
       ],
     });
-    for (const rp of [...this.roomParts, ...this.yarnParts]) {
+    for (const rp of [...this.roomParts, ...this.cloudParts, ...this.yarnParts, ...this.treatParts]) {
       const pipe = rp.isTranslucent ? this.roomBlendPipe : this.roomOpaquePipe;
       rp.matBG = device.createBindGroup({
         layout: pipe.getBindGroupLayout(1),
@@ -498,8 +506,11 @@ export class CatRendererV3 {
     if (nm.includes('windowglass') || nm.includes('window_glass') || nm.includes('windowpane')) emKind = 1.0;
     else if (nm.includes('lampshade') || nm.includes('lamp_shade')) emKind = 2.0;
     else if (nm.includes('sheercurtain') || nm.includes('curtain')) emKind = 3.0;
+    else if (nm.includes('tv_screen') || nm.includes('tvscreendynamic')) emKind = 4.0;
+    else if (nm.includes('water_surface') || nm.includes('bowlwatersurface')) emKind = 5.0;
+    const isKibble = nm.includes('kibble');
     const isFloor = (nm.includes('floor') || nm.includes('rug') || nm.includes('boucle') || nm.includes('parquet')) ? 1.0 : 0.0;
-    const isTranslucent = emKind === 3.0 || m.alphaMode === 'BLEND';
+    const isTranslucent = emKind === 3.0 || emKind === 5.0 || m.alphaMode === 'BLEND';
 
     const matBuf = this.device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const matData = new Float32Array(28);
@@ -520,16 +531,21 @@ export class CatRendererV3 {
     return {
       vb, ib, indexCount: part.indices.length, name: part.name,
       worldMatrix: part.worldMatrix, matBuf, matData, shBuf,
-      tBase, tMR, tNorm, isDynamic, isTranslucent, emKind,
-      castsShadow: emKind !== 1.0 && emKind !== 3.0, // Window glass & sheer curtain don't block sunlight!
+      tBase, tMR, tNorm, isDynamic, isTranslucent, emKind, isKibble,
+      baseWorldMatrix: new Float32Array(part.worldMatrix),
+      castsShadow: emKind !== 1.0 && emKind !== 3.0 && emKind !== 4.0 && emKind !== 5.0, // Glass/curtain/TV/water don't cast sun shadows!
     };
   }
 
   resize(w, h) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = Math.max(2, Math.floor(w * dpr));
-    this.height = Math.max(2, Math.floor(h * dpr));
+    const maxDim = (this.device.limits && this.device.limits.maxTextureDimension2D) || 8192;
+    const nw = Math.min(maxDim, Math.max(2, Math.floor(w * dpr)));
+    const nh = Math.min(maxDim, Math.max(2, Math.floor(h * dpr)));
     this.shellCount = w < 760 ? 32 : 48; // 48-shell silk fur on desktop, rock-solid 60 FPS 32-shell on mobile!
+    if (this.hdrTex && nw === this.width && nh === this.height) return;
+    this.width = nw;
+    this.height = nh;
     this.canvas.width = this.width;
     this.canvas.height = this.height;
     if (this.hdrTex) this.hdrTex.destroy();
@@ -639,6 +655,19 @@ export class CatRendererV3 {
     // Update GPU skinning buffer
     dev.queue.writeBuffer(this.skinBuf, 0, sim.skinData);
 
+    // Compute live dynamic TV screen bounce color (for flickering fireplace / sunlit birds / aqua koi!)
+    const tvCh = sim.tvChannel | 0;
+    let tvR = 0.0, tvG = 0.0, tvB = 0.0;
+    if (tvCh === 1) {
+      tvR = 0.72; tvG = 0.96; tvB = 0.92;
+    } else if (tvCh === 2) {
+      const fl = 0.85 + 0.15 * Math.sin(sim.time * 9.3) + 0.08 * Math.sin(sim.time * 17.7);
+      tvR = 1.85 * fl; tvG = 0.76 * fl; tvB = 0.22 * fl;
+    } else if (tvCh === 3) {
+      const sh = 0.92 + 0.08 * Math.sin(sim.time * 4.2);
+      tvR = 0.18 * sh; tvG = 0.88 * sh; tvB = 1.25 * sh;
+    }
+
     // Update CatFrame (384B / 96 f32)
     const cf = this.catFrameData;
     cf.set(viewProj, 0); cf.set(lightViewProj, 16); cf.set(catWorld, 32);
@@ -649,14 +678,14 @@ export class CatRendererV3 {
     cf[64]=sim.touch.dir[0]; cf[65]=sim.touch.dir[1]; cf[66]=sim.touch.dir[2]; cf[67]=sim.tool === 'comb' ? 1.0 : 0.0;
     cf[68]=this.shellCount; cf[69]=0.0112; cf[70]=0.48 + sim.purr * 0.52; cf[71]=sim.pupilDilation;
     cf[72]=pXP[0]; cf[73]=pXP[1]; cf[74]=pXP[2]; cf[75]=gd;
-    cf[76]=pXN[0]; cf[77]=pXN[1]; cf[78]=pXN[2]; cf[79]=0;
-    cf[80]=pYP[0]; cf[81]=pYP[1]; cf[82]=pYP[2]; cf[83]=0;
+    cf[76]=pXN[0]; cf[77]=pXN[1]; cf[78]=pXN[2]; cf[79]=tvR * 0.55;
+    cf[80]=pYP[0]; cf[81]=pYP[1]; cf[82]=pYP[2]; cf[83]=tvG * 0.55;
     cf[84]=pYN[0]; cf[85]=pYN[1]; cf[86]=pYN[2]; cf[87]=sim.blinkProgress || 0.0;
     cf[88]=pZP[0]; cf[89]=pZP[1]; cf[90]=pZP[2]; cf[91]=this.globalRuffle;
-    cf[92]=pZN[0]; cf[93]=pZN[1]; cf[94]=pZN[2]; cf[95]=0;
+    cf[92]=pZN[0]; cf[93]=pZN[1]; cf[94]=pZN[2]; cf[95]=tvB * 0.55;
     dev.queue.writeBuffer(this.catFrameBuf, 0, cf);
 
-    // Update RoomFrame (336B / 84 f32)
+    // Update RoomFrame (352B / 88 f32)
     const rf = this.roomFrameData;
     rf.set(viewProj, 0); rf.set(lightViewProj, 16);
     rf[32]=camPos[0]; rf[33]=camPos[1]; rf[34]=camPos[2]; rf[35]=sim.time;
@@ -667,24 +696,63 @@ export class CatRendererV3 {
     rf[52]=sim.pos[0]; rf[53]=sim.pos[1]; rf[54]=sim.pos[2];
     rf[55]=sim.action === 'sleep' ? 0.25 : (sim.action === 'belly' ? 0.24 : 0.20);
     rf[56]=catFwd[0]; rf[57]=0; rf[58]=catFwd[2]; rf[59]=sim.action === 'sleep' ? 0.15 : 0.55;
-    rf[60]=pXP[0]; rf[61]=pXP[1]; rf[62]=pXP[2]; rf[63]=0;
-    rf[64]=pXN[0]; rf[65]=pXN[1]; rf[66]=pXN[2]; rf[67]=0;
+    rf[60]=pXP[0]; rf[61]=pXP[1]; rf[62]=pXP[2]; rf[63]=tvCh;
+    rf[64]=pXN[0]; rf[65]=pXN[1]; rf[66]=pXN[2]; rf[67]=sim.drinkRipple || 0.0;
     rf[68]=pYP[0]; rf[69]=pYP[1]; rf[70]=pYP[2]; rf[71]=0;
     rf[72]=pYN[0]; rf[73]=pYN[1]; rf[74]=pYN[2]; rf[75]=0;
     rf[76]=pZP[0]; rf[77]=pZP[1]; rf[78]=pZP[2]; rf[79]=0;
     rf[80]=pZN[0]; rf[81]=pZN[1]; rf[82]=pZN[2]; rf[83]=0;
+    rf[84]=tvR; rf[85]=tvG; rf[86]=tvB; rf[87]=tvCh > 0 ? 1.0 : 0.0;
     dev.queue.writeBuffer(this.roomFrameBuf, 0, rf);
 
-    // Update dynamic Yarn Ball transform
+    // Dynamically scale kibble mound & lower water disc ONLY when levels change (prevents per-frame buffer churn!)
+    const kScale = Math.max(0.18, Math.min(1.0, sim.kibbleLevel !== undefined ? sim.kibbleLevel : 0.72));
+    if (Math.abs(kScale - this._lastKibble) > 0.004) {
+      this._lastKibble = kScale;
+      for (const kp of this.kibbleParts) {
+        const m = new Float32Array(kp.baseWorldMatrix);
+        const xz = 0.76 + 0.24 * kScale;
+        m[0] *= xz; m[1] *= xz; m[2] *= xz;
+        m[4] *= kScale; m[5] *= kScale; m[6] *= kScale;
+        m[8] *= xz; m[9] *= xz; m[10] *= xz;
+        kp.worldMatrix = m;
+        kp.matData.set(m, 0);
+        dev.queue.writeBuffer(kp.matBuf, 0, kp.matData);
+        const sd = new Float32Array(32); sd.set(lightViewProj, 0); sd.set(m, 16);
+        dev.queue.writeBuffer(kp.shBuf, 0, sd);
+      }
+    }
+    const wLevel = Math.max(0.15, Math.min(1.0, sim.waterLevel !== undefined ? sim.waterLevel : 0.85));
+    if (Math.abs(wLevel - this._lastWater) > 0.004) {
+      this._lastWater = wLevel;
+      for (const wp of this.waterParts) {
+        const m = new Float32Array(wp.baseWorldMatrix);
+        m[13] -= (1.0 - wLevel) * 0.022;
+        wp.worldMatrix = m;
+        wp.matData.set(m, 0);
+        dev.queue.writeBuffer(wp.matBuf, 0, wp.matData);
+      }
+    }
+
+    // Update dynamic Yarn Ball & Salmon Treat transforms
     for (const yp of this.yarnParts) {
       yp.matData.set(yarnWorld, 0);
       dev.queue.writeBuffer(yp.matBuf, 0, yp.matData);
       const sd = new Float32Array(32); sd.set(lightViewProj, 0); sd.set(yarnWorld, 16);
       dev.queue.writeBuffer(yp.shBuf, 0, sd);
     }
-    // Update static room shadow uniforms once or lightly
+    if (sim.treat && sim.treat.active) {
+      const tw = sim.getTreatWorldMatrix();
+      for (const tp of this.treatParts) {
+        tp.matData.set(tw, 0);
+        dev.queue.writeBuffer(tp.matBuf, 0, tp.matData);
+        const sd = new Float32Array(32); sd.set(lightViewProj, 0); sd.set(tw, 16);
+        dev.queue.writeBuffer(tp.shBuf, 0, sd);
+      }
+    }
+    // Update static room & cloud props shadow uniforms
     if (this.frameIdx === 1 || this.frameIdx % 4 === 0) {
-      for (const rp of this.roomParts) {
+      for (const rp of [...this.roomParts, ...this.cloudParts]) {
         const sd = new Float32Array(32); sd.set(lightViewProj, 0); sd.set(rp.worldMatrix, 16);
         dev.queue.writeBuffer(rp.shBuf, 0, sd);
       }
@@ -712,13 +780,16 @@ export class CatRendererV3 {
 
     const enc = dev.createCommandEncoder();
 
-    // Pass 1: Fur Ping-Pong Update
+    // Pass 1: Fur Ping-Pong Update (accumulate dt across idle frames so decay speed stays accurate!)
+    this._furAccumDt += dt;
     if (this.pendingBrushes.length > 0 || this.frameIdx % 3 === 0) {
+      const stepDt = Math.min(0.1, this._furAccumDt);
+      this._furAccumDt = 0;
       const b = this.pendingBrushes.shift() || { u: 0.5, v: 0.5, du: 0, dv: 0, mode: 0, radius: 0.08, strength: 0, grainAlign: 0 };
       const fs = this.furStepData;
       fs[0]=b.u; fs[1]=b.v; fs[2]=b.du; fs[3]=b.dv;
       fs[4]=b.radius; fs[5]=(b.strength > 0.01) ? 1.0 : 0.0; fs[6]=b.mode; fs[7]=(b.mode === 3) ? 0.0 : 1.0;
-      fs[8]=b.strength; fs[9]=dt; fs[10]=b.grainAlign; fs[11]=1.0;
+      fs[8]=b.strength; fs[9]=stepDt; fs[10]=b.grainAlign; fs[11]=1.0;
       dev.queue.writeBuffer(this.furStepBuf, 0, fs);
       const dst = 1 - this.furCur;
       const fp = enc.beginRenderPass({ colorAttachments: [{ view: this.furViews[dst], loadOp: 'clear', storeOp: 'store', clearValue: [0.5, 0.5, 0, 0] }] });
@@ -735,12 +806,20 @@ export class CatRendererV3 {
       depthStencilAttachment: { view: this.shadowView, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
     sp.setPipeline(this.shStaticPipe);
-    for (const rp of [...this.roomParts, ...this.yarnParts]) {
+    for (const rp of [...this.roomParts, ...this.cloudParts, ...this.yarnParts]) {
       if (!rp.castsShadow) continue;
       sp.setBindGroup(0, rp.shBG);
       sp.setVertexBuffer(0, rp.vb);
       sp.setIndexBuffer(rp.ib, 'uint32');
       sp.drawIndexed(rp.indexCount);
+    }
+    if (sim.treat && sim.treat.active) {
+      for (const tp of this.treatParts) {
+        sp.setBindGroup(0, tp.shBG);
+        sp.setVertexBuffer(0, tp.vb);
+        sp.setIndexBuffer(tp.ib, 'uint32');
+        sp.drawIndexed(tp.indexCount);
+      }
     }
     sp.setPipeline(this.shSkinPipe);
     sp.setBindGroup(0, this.shCatBG);
@@ -757,15 +836,23 @@ export class CatRendererV3 {
       depthStencilAttachment: { view: this.depthView, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
 
-    // 3a. Opaque Room & Yarn Ball
+    // 3a. Opaque Room, Cloud-Cat Props & Dynamic Yarn Ball / Salmon Treat
     rp.setPipeline(this.roomOpaquePipe);
     rp.setBindGroup(0, this.roomFrameBG);
-    for (const p of [...this.roomParts, ...this.yarnParts]) {
+    for (const p of [...this.roomParts, ...this.cloudParts, ...this.yarnParts]) {
       if (p.isTranslucent) continue;
       rp.setBindGroup(1, p.matBG);
       rp.setVertexBuffer(0, p.vb);
       rp.setIndexBuffer(p.ib, 'uint32');
       rp.drawIndexed(p.indexCount);
+    }
+    if (sim.treat && sim.treat.active) {
+      for (const tp of this.treatParts) {
+        rp.setBindGroup(1, tp.matBG);
+        rp.setVertexBuffer(0, tp.vb);
+        rp.setIndexBuffer(tp.ib, 'uint32');
+        rp.drawIndexed(tp.indexCount);
+      }
     }
 
     // 3b. Opaque Hero Cat Undercoat + Eyes + Nose
@@ -808,10 +895,10 @@ export class CatRendererV3 {
       }
     }
 
-    // 3f. Translucent Backlit Sheer Linen Curtains
+    // 3f. Translucent Backlit Sheer Linen Curtains & Rippling Bowl Water Surface
     rp.setPipeline(this.roomBlendPipe);
     rp.setBindGroup(0, this.roomBlendFrameBG);
-    for (const p of this.roomParts) {
+    for (const p of [...this.roomParts, ...this.cloudParts]) {
       if (!p.isTranslucent) continue;
       rp.setBindGroup(1, p.matBG);
       rp.setVertexBuffer(0, p.vb);
@@ -835,5 +922,10 @@ export class CatRendererV3 {
     pp.end();
 
     dev.queue.submit([enc.finish()]);
+    if (this.captureCallback) {
+      const cb = this.captureCallback;
+      this.captureCallback = null;
+      try { cb(this.canvas.toDataURL('image/png')); } catch {}
+    }
   }
 }

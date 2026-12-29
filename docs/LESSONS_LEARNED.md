@@ -262,3 +262,12 @@
 - **治本修复**：在 room_v3.glb 中无损平移 13 个共面木饰节点（4–10mm 避开墙面/玻璃共面）；cat_sim_v3.js 引入数据驱动 _pushOutTable/_clampCatWalk 与猫窝外圈反弹，并把熟睡自主保持时长延长至 36s；index.html 用内联 SVG 替换全部 Emoji、@media(max-width:1640px) 上移提示条并在 <=900px 或 <=520px 高时隐藏；main.js 修复 laser 单击、hover 零凹陷零揉毛音、pointercancel 与姿态自适应 approxCatHit；renderer_v3.js 补 resize() .destroy() 并在 @binding(10) 绑定 sampFur（U=clamp/V=repeat）。
 - **回归验证**：25,000 步 Node 碰撞/NaN 压力测试（nans=0, catTableHits=0, yarnTableHits=0, yarnBedHits=0, idleBounces=0, sleepHeld30s=true）+ cat3d-v7 硬件 WebGPU 全 24 场景首测与 9 张定点复审截图（0 console/page/gpu 错误、hover_touch_strength=0、laser_click_immediate_action='pounce'）。
 - **禁止反模式**：严禁让木框/踢脚线等装饰节点与开洞墙面共用精确坐标平面；严禁仅用 1920×1080 单分辨率验收就跳过 1280×720 与手机横屏；严禁在跨平台交互按钮上裸用 Emoji 代替内联 SVG；严禁把悬停视线追踪和按压抚摸受力/音效混写进同一强度字段。
+
+### LL-028 | 2026-12-29 | WGSL 反向 smoothstep UB 暖炉横带、食盆/猫窝直线寻路死锁与激光工具抢占护理指令
+- **影响范围**：cat-3d-webgpu v8.2（room_v3.wgsl / cat_v3.wgsl / post_v3.wgsl / renderer_v3.js / cat_sim_v3.js / cloud_state.js / main.js / index.html）
+- **故障现象**：1) 电视暖炉频道出现刺眼水平亮带且夜间水碗呈灰白自发光假水；2) 猫从猫窝点击喂食会沿直线撞死在 bowlMatBox 北侧无法到达食盆，且右墙 X=1.02 挤压把猫/毛球顶回抓板盒内；3) 激光模式下点击喂食/睡觉后移回鼠标会立刻重启红点把猫拉走；4) 50vw 收缩挤压导致移动端抽屉与提示条重叠，且输入框打字误触快捷键。
+- **根因层**：1) room_v3.wgsl/cat_v3.wgsl 存在 25 处 smoothstep(edge0>edge1) 未定义行为及 pow(neg, 2.0)；2) walkTo 仅做终点 clamp 无障碍航点绕行，且 _clampCatWalk/毛球未对 scratcherBox 做右墙可达面回退；3) exitLaser 仅置 laser.active=false 未退出 sim.tool='laser'；4) 道具点击统一投到地面 rugTopY 引发视差错位且食盆/水碗半径重叠（0.14m vs 间距 0.164m）；5) Pomodoro 依赖累加 dt 在后台标签页暂停。
+- **为何漏审**：旧版 QA 仅抽查静态单镜与单一初始位置（未测猫窝→喂食跨障碍、激光→喂食鼠标回移、死心水碗点击及 390×844/844×390 抽屉+提示条共存边界），也未做 WGSL smoothstep/pow 静态审计。
+- **治本修复**：清零全部 25 处反向 smoothstep 与 pow/atan2/NaN UB，重做物理光照半透明水碗与径向 cos 波纹导数；在 cat_sim_v3.js 实现四障碍盒多航点绕障路由、卡滞重算、右墙可达面回退及到达动态朝向碗心；在 main.js 新增 exitLaserMode()、按道具自身高度射线求交取最近命中、输入框/修饰键隔离及最短弧 cam.yaw；cloud_state.js 升级墙钟 endAt 与严格类型清洗；index.html 修复 50vw 收缩并错开双端抽屉/提示条/电视栏。
+- **回归验证**：Node 25,000 步 fuzz（0 NaN、0 桌/抓板/猫窝碰撞）+ 跨障碍/污损存储/番茄钟单测全过；Tesla T4 Xorg :99 PRIME 9 镜实机 QA 达 59.7 FPS@1280×720、0 控制台/页面/GPU 错误、0.0% 过曝，全部 10 项交互/布局断言均为 true。
+- **禁止反模式**：严禁在 WGSL 中写 edge0 > edge1 的 smoothstep 或对可能为负值调用 pow；严禁在无航点绕障的情况下仅靠边界 clamp 驱动室内点到点寻路；严禁仅置 active=false 而不退出持续监听 pointermove 的工具模式。

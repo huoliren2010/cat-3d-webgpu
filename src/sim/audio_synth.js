@@ -173,4 +173,139 @@ export class CatAudio {
     o.connect(g); g.connect(this.ctx.destination);
     o.start(now); o.stop(now + 0.10);
   }
+
+  // Crisp dry-kibble cascading into ceramic bowl
+  kibblePour() {
+    if (!this.ctx || !this.enabled || !this.noiseBuf) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 8; i++) {
+      const t0 = now + i * 0.042 + Math.random() * 0.015;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = 1800 + Math.random() * 1400; f.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.045, t0 + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.035);
+      src.connect(f); f.connect(g); g.connect(this.ctx.destination);
+      src.start(t0); src.stop(t0 + 0.04);
+    }
+  }
+
+  crunch() {
+    if (!this.ctx || !this.enabled || !this.noiseBuf) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass'; f.frequency.value = 1350 + Math.random() * 500; f.Q.value = 2.0;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.032, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    src.connect(f); f.connect(g); g.connect(this.ctx.destination);
+    src.start(now); src.stop(now + 0.08);
+  }
+
+  lapWater() {
+    if (!this.ctx || !this.enabled) return;
+    const now = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(520 + Math.random() * 90, now);
+    o.frequency.exponentialRampToValueAtTime(980, now + 0.045);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.022, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    o.connect(g); g.connect(this.ctx.destination);
+    o.start(now); o.stop(now + 0.07);
+  }
+
+  cardboardScratch() {
+    if (!this.ctx || !this.enabled || !this.noiseBuf) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass'; f.frequency.value = 920 + Math.random() * 280; f.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.040, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    src.connect(f); f.connect(g); g.connect(this.ctx.destination);
+    src.start(now); src.stop(now + 0.15);
+  }
+
+  tvCrackle(ch) {
+    if (!this.ctx || !this.enabled || !this.noiseBuf || ch <= 0) return;
+    const now = this.ctx.currentTime;
+    if (ch === 1) {
+      // Soft distant garden bird chirp
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      const f0 = 2100 + Math.random() * 650;
+      o.frequency.setValueAtTime(f0, now);
+      o.frequency.exponentialRampToValueAtTime(f0 * 1.24, now + 0.07);
+      o.frequency.exponentialRampToValueAtTime(f0 * 0.94, now + 0.13);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.012, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(now); o.stop(now + 0.15);
+    } else if (ch === 2) {
+      // Gentle hearth pop
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = 1600 + Math.random() * 1400; f.Q.value = 4.0;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.020, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      src.connect(f); f.connect(g); g.connect(this.ctx.destination);
+      src.start(now); src.stop(now + 0.036);
+    } else if (ch === 3) {
+      // Soft aquarium bubble
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(360 + Math.random() * 120, now);
+      o.frequency.exponentialRampToValueAtTime(720, now + 0.06);
+      g.gain.setValueAtTime(0.014, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(now); o.stop(now + 0.08);
+    }
+  }
+
+  shutter() {
+    if (!this.ctx || !this.enabled || !this.noiseBuf) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'highpass'; f.frequency.value = 1800;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.055, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+    src.connect(f); f.connect(g); g.connect(this.ctx.destination);
+    src.start(now); src.stop(now + 0.05);
+  }
+
+  pomodoroDone() {
+    if (!this.ctx || !this.enabled) return;
+    const now = this.ctx.currentTime;
+    [523.25, 659.25, 783.99].forEach((freq, i) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine'; o.frequency.value = freq;
+      const t0 = now + i * 0.16;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.06, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.85);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t0); o.stop(t0 + 0.90);
+    });
+  }
 }

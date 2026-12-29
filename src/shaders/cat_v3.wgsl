@@ -1,10 +1,10 @@
 // Hero Orange Tabby (橘猫) v3.0 — Film-Grade Soft Alpha-Blended Volumetric Fur (WGSL)
 // Entry points:
 //   Pipeline A (Opaque Undercoat + Eyes + Nose): vsBase + fsBase
-//     -> @group(0) bindings 0..9 ALL statically referenced (shares exact BindGroup with fur pipeline!)
+//     -> @group(0) bindings 0..10 ALL statically referenced (shares exact BindGroup with fur pipeline!)
 //   Pipeline B (Soft Volumetric Fur Shells, back-to-front inst = 0..shellCount-1,
 //               depthWriteEnabled: false, blend: src-alpha / one-minus-src-alpha): vsFurShell + fsFur
-//     -> @group(0) bindings 0..9 ALL statically referenced!
+//     -> @group(0) bindings 0..10 ALL statically referenced!
 //
 // Features:
 //  - ZERO sandpaper discard dots: multi-scale aperiodic anisotropic coat-grain fiber clumps +
@@ -28,18 +28,19 @@ struct CatFrame {
   touchDir      : vec4f,   // 256..272  xyz = world stroke vel, w = isComb [0..1]
   furParams     : vec4f,   // 272..288  x = shellCount, y = baseFurLen, z = purrBreath, w = pupilDilation [0..1]
   probeXP       : vec4f,   // 288..304  rgb = Cycles ambient cube +X (linear), w = goldenMix [0..1]
-  probeXN       : vec4f,   // 304..320  rgb = Cycles ambient cube -X (linear), w = 0
-  probeYP       : vec4f,   // 320..336  rgb = Cycles ambient cube +Y (linear), w = 0
+  probeXN       : vec4f,   // 304..320  rgb = Cycles ambient cube -X (linear), w = tvBounce.r
+  probeYP       : vec4f,   // 320..336  rgb = Cycles ambient cube +Y (linear), w = tvBounce.g
   probeYN       : vec4f,   // 336..352  rgb = Cycles ambient cube -Y (linear), w = blinkProgress [0..1]
   probeZP       : vec4f,   // 352..368  rgb = Cycles ambient cube +Z (linear), w = globalRuffle [0..1]
-  probeZN       : vec4f,   // 368..384  rgb = Cycles ambient cube -Z (linear), w = 0
+  probeZN       : vec4f,   // 368..384  rgb = Cycles ambient cube -Z (linear), w = tvBounce.b
 }; // Total = 384 bytes (96 f32, strict 16B alignment)
 
 // Shared 1:1 cat-body cylindrical UV (matches main.js approxCatHit!) so brush paints EXACT spot under cursor!
 // Seam sits cleanly under belly (v=0/1); v=0.5 is dorsal spine; u=0 tail -> u=1 nose.
 fn catRestCylUV(rp : vec3f) -> vec2f {
   let u = clamp((rp.z + 0.28) / 0.56, 0.02, 0.98);
-  let ang = atan2(rp.x, -(rp.y - 0.20)); // [-PI, PI], 0 at belly, ±PI at spine
+  let dy = -(rp.y - 0.20);
+  let ang = select(atan2(rp.x, dy), 0.0, abs(rp.x) < 1e-6 && abs(dy) < 1e-6); // [-PI, PI], 0 at belly, ±PI at spine
   let v = fract((ang + PI) * INV_TWO_PI);
   return vec2f(u, v);
 }
@@ -47,7 +48,7 @@ fn catRestCylUV(rp : vec3f) -> vec2f {
 // Anatomical startled-cat fluff silhouette weights: dorsal hackle ridge + bottlebrush tail + cheek/neck ruff!
 fn ruffleZoneBoost(rp : vec3f, faceDist : f32) -> f32 {
   let dorsal = smoothstep(0.20, 0.30, rp.y) * (1.0 - smoothstep(0.03, 0.12, abs(rp.x))) * (1.0 - faceDist * 0.85);
-  let tailB = smoothstep(-0.12, -0.20, rp.z) * smoothstep(0.18, 0.30, rp.y);
+  let tailB = (1.0 - smoothstep(-0.20, -0.12, rp.z)) * smoothstep(0.18, 0.30, rp.y);
   let cheekB = smoothstep(0.10, 0.18, rp.z) * smoothstep(0.21, 0.27, rp.y) * (1.0 - smoothstep(0.34, 0.40, rp.y)) * smoothstep(0.02, 0.055, abs(rp.x));
   let neckRuff = smoothstep(0.04, 0.14, rp.z) * smoothstep(0.14, 0.24, rp.y) * (1.0 - smoothstep(0.31, 0.36, rp.y));
   let shoulderB = smoothstep(0.02, 0.12, rp.z) * smoothstep(0.14, 0.26, rp.y) * smoothstep(0.03, 0.08, abs(rp.x));
@@ -191,7 +192,7 @@ fn valueNoise3(p : vec3f) -> f32 {
 // Anatomical coat growth direction in glTF rest space (+X left, +Y up, +Z nose, -Z tail)
 fn coatGrainRest(rp : vec3f, rn : vec3f) -> vec3f {
   let onLeg = 1.0 - smoothstep(0.11, 0.19, rp.y);
-  let onTail = smoothstep(-0.14, -0.22, rp.z) * smoothstep(0.18, 0.28, rp.y);
+  let onTail = (1.0 - smoothstep(-0.22, -0.14, rp.z)) * smoothstep(0.18, 0.28, rp.y);
   let onCheek = smoothstep(0.11, 0.18, rp.z) * smoothstep(0.21, 0.28, rp.y) * (1.0 - smoothstep(0.36, 0.42, rp.y));
   let bodyFlow = vec3f(0.10 * sign(rp.x) * (1.0 - abs(rn.y)), -0.24 * (1.0 - max(rn.y, 0.0)), -1.0);
   let legFlow = vec3f(0.0, -1.0, -0.22);
@@ -266,7 +267,7 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
                  * smoothstep(0.18, 0.23, pos.y);
   let pawSleek = mix(0.30, 1.0, smoothstep(0.032, 0.105, pos.y));
   let chestBib = smoothstep(0.08, 0.16, pos.z) * smoothstep(0.12, 0.19, pos.y) * (1.0 - smoothstep(0.24, 0.29, pos.y));
-  let tailPlush = mix(1.0, 1.38, smoothstep(-0.14, -0.22, pos.z) * smoothstep(0.21, 0.34, pos.y));
+  let tailPlush = mix(1.0, 1.38, (1.0 - smoothstep(-0.22, -0.14, pos.z)) * smoothstep(0.21, 0.34, pos.y));
   let earTrans = smoothstep(0.34, 0.42, pos.y) * smoothstep(0.02, 0.055, abs(pos.x))
                * smoothstep(0.05, 0.11, pos.z) * (1.0 - smoothstep(0.17, 0.21, pos.z));
   // Exact rest-space almond eye socket masks (measured directly from hero_cat_v4.glb Z-buffer!)
@@ -416,6 +417,17 @@ fn evalFurLighting(
   irr += sunCol * (mix(ndlHard, ndlWrap, furMask * 0.65) * (0.18 + 0.82 * shadow));
   irr += lampCol * (0.20 + 0.80 * ndlLampWrap);
 
+  // Dynamic TV screen bounce glow on cat's fur when sitting/watching TV (packed into probeXN/YP/ZN .w!)
+  let tvBounce = vec3f(F.probeXN.w, F.probeYP.w, F.probeZN.w);
+  if (tvBounce.r + tvBounce.g + tvBounce.b > 0.002) {
+    let toTv = vec3f(0.0, 0.87, 2.90) - in.worldPos;
+    let tvDist = max(length(toTv), 0.35);
+    let Ltv = toTv / tvDist;
+    let ndlTv = clamp((dot(N, Ltv) + 0.35) / 1.35, 0.0, 1.0);
+    let tvAtten = 1.0 / (1.0 + tvDist * tvDist * 0.36);
+    irr += tvBounce * ndlTv * tvAtten * mix(0.32, 1.15, night);
+  }
+
   var col = albedo * irr * touchAO;
 
   // Marschner Dual-Highlight Anisotropic Specular (shifted R white + TRT warm amber transmission!)
@@ -503,7 +515,7 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   let albLuma = luma3(albSrgb);
   let isIrisHue = smoothstep(0.025, 0.085, albSrgb.g - albSrgb.b * 0.96) * (1.0 - smoothstep(0.12, 0.24, albSrgb.r - albSrgb.g));
   let isDarkPupil = 1.0 - smoothstep(0.09, 0.22, albLuma);
-  let isEyeTex = max(smoothstep(0.55, 0.18, furMask), max(isIrisHue, isDarkPupil));
+  let isEyeTex = max(1.0 - smoothstep(0.18, 0.55, furMask), max(isIrisHue, isDarkPupil));
   let eyeMask = eyeGeo * smoothstep(0.22, 0.58, isEyeTex);
 
   // Clean smooth pupil dilation (only kicks in above resting daylight dilate=0.25 so sunlit emerald eyes stay crystal clear!)
@@ -512,7 +524,7 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   let dilateOn = smoothstep(0.28, 0.55, dilate);
   if (dilateOn > 0.01 && eyeMask > 0.15 && isIrisHue > 0.15) {
     let thresh = mix(0.10, 0.40, dilate);
-    let pupilExpand = smoothstep(thresh + 0.06, thresh - 0.05, albLuma) * eyeMask * isIrisHue * dilateOn;
+    let pupilExpand = (1.0 - smoothstep(thresh - 0.05, thresh + 0.06, albLuma)) * eyeMask * isIrisHue * dilateOn;
     albAdj = mix(albAdj, vec3f(0.012, 0.010, 0.012), pupilExpand * 0.88);
   }
 
@@ -528,7 +540,8 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
     let lidFur = mix(vec3f(0.79, 0.56, 0.34), vec3f(0.89, 0.67, 0.44), eyeV) * fg;
     // Cute gently curved happy-sleeping eyelash slit tucked near bottom lid!
     let curveY = 0.22 + 0.20 * eyeU * eyeU;
-    let slitMask = exp(-pow((eyeV - curveY) / 0.068, 2.0)) * smoothstep(0.45, 0.90, blinkAmt);
+    let ds = (eyeV - curveY) / 0.068;
+    let slitMask = exp(-(ds * ds)) * smoothstep(0.45, 0.90, blinkAmt);
     let closedCol = mix(lidFur, vec3f(0.16, 0.095, 0.060), slitMask * 0.80);
     albAdj = mix(albAdj, closedCol, lidCover);
   }

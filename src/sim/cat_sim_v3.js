@@ -133,7 +133,7 @@ function sampleClipChannel(ch, timeSec) {
 }
 
 export class CatSimV3 {
-  constructor(glb, roomMeta = {}) {
+  constructor(glb, roomMeta = {}, cloudMeta = {}) {
     this.bones = glb.bones || [];
     this.boneIdx = glb.boneNameToIdx || {};
     this.ibm = glb.inverseBindMatrices;
@@ -159,6 +159,34 @@ export class CatSimV3 {
     this.tableBox = (tb && tb.min && tb.max)
       ? { minX: tb.min[0], maxX: tb.max[0], minZ: tb.min[2], maxZ: tb.max[2] }
       : { minX: 0.745, maxX: 1.424, minZ: -0.920, maxZ: 0.0 };
+    // Cloud-Cat companion props (from cloud_props_meta.json!)
+    this.foodBowl = cloudMeta.foodBowlCenter || [-0.862, this.rugTopY + 0.028, 0.28];
+    this.waterBowl = cloudMeta.waterBowlCenter || [-0.698, this.rugTopY + 0.052, 0.28];
+    this.bowlMatBox = cloudMeta.bowlMatBox || { minX: -0.98, maxX: -0.58, minZ: 0.16, maxZ: 0.40 };
+    this.bowlEatStand = cloudMeta.bowlEatStandPos || [-0.862, 0.57];
+    this.bowlDrinkStand = cloudMeta.bowlDrinkStandPos || [-0.698, 0.57];
+    this.scratcher = cloudMeta.scratcherCenter || [0.90, this.rugTopY + 0.06, 0.62];
+    this.scratcherBox = cloudMeta.scratcherBox || { minX: 0.65, maxX: 1.15, minZ: 0.46, maxZ: 0.78 };
+    this.scratchStand = cloudMeta.scratchStandPos || [0.54, 0.70];
+    this.tvCenter = cloudMeta.tvCenter || [0.0, 0.87, 2.921];
+    this.tvConsoleBox = cloudMeta.tvConsoleBox || { minX: -0.82, maxX: 0.82, minZ: 2.67, maxZ: 3.11 };
+    this.tvWatchStand = cloudMeta.tvWatchStandPos || [0.02, 1.04];
+
+    this.tvChannel = 1; // 0=off, 1=birds, 2=fireplace, 3=fish
+    this.kibbleLevel = 0.72;
+    this.waterLevel = 0.85;
+    this.drinkRipple = 0.0;
+    this.finishAction = 'sit';
+    this.finishYaw = null;
+    this.postArriveYaw = null;
+    this.waypoints = [];
+    this.userGoalLock = false;
+    this.eatingTreat = false;
+    this.treatEatEndTimer = 0.0;
+    this._stuckTimer = 0.0;
+    this._stuckRefPos = null;
+    this.propSfxTimer = 0.0;
+    this.treat = { pos: [0.18, this.rugTopY + 0.012, 0.52], vel: [0, 0, 0], yaw: 0.4, active: false };
 
     // World locomotion state (cat rests squarely ON top of the 1.2cm wool rug!)
     this.pos = [0.05, this.rugTopY, 0.14];
@@ -220,6 +248,10 @@ export class CatSimV3 {
 
   _resolveClip(name) {
     if (this.clips[name]) return name;
+    if (name === 'drink') return this.clips.eat ? 'eat' : 'idle';
+    if (name === 'watch_tv') return this.clips.watch_tv ? 'watch_tv' : (this.clips.sit ? 'sit' : 'idle');
+    if (name === 'scratch') return this.clips.scratch ? 'scratch' : (this.clips.knead ? 'knead' : 'idle');
+    if (name === 'eat') return this.clips.eat ? 'eat' : (this.clips.idle ? 'idle' : Object.keys(this.clips)[0]);
     if (name === 'pounce') return this.clips.trot ? 'trot' : (this.clips.walk ? 'walk' : Object.keys(this.clips)[0]);
     if (name === 'knead') return this.clips.knead ? 'knead' : (this.clips.sit ? 'sit' : 'idle');
     const keys = Object.keys(this.clips);
@@ -254,7 +286,7 @@ export class CatSimV3 {
         if (name === 'sleep') this.blinkProgress = 1.0;
         else if (name === 'knead') this.blinkProgress = 0.58;
         else if (name === 'groom') this.blinkProgress = 0.45;
-        else if (name === 'belly') this.blinkProgress = 0.38;
+        else if (name === 'belly' || name === 'eat' || name === 'drink') this.blinkProgress = 0.36;
         else this.blinkProgress = 0.0;
         this._evaluateRig(this.clips[this.clipName], 1.0);
       }
@@ -265,8 +297,24 @@ export class CatSimV3 {
       this.targetPos = [Math.cos(ang) * rad, Math.sin(ang) * rad * 0.65 + 0.14];
     } else if (name !== 'walk' && name !== 'pounce') {
       this.targetPos = null;
+      this.waypoints = [];
+      this.finishAction = 'sit';
+      this.finishYaw = null;
+      this.postArriveYaw = null;
+      this._stuckTimer = 0.0;
+      this._stuckRefPos = null;
       this.speed = 0.0;
-      if (name !== 'pounce') this.laser.active = false;
+      this.laser.active = false;
+      this.userGoalLock = false;
+      if (name !== 'eat') { this.eatingTreat = false; this.treatEatEndTimer = 0.0; }
+    } else if (name === 'pounce') {
+      this.waypoints = [];
+      this.finishAction = 'sit';
+      this.finishYaw = null;
+      this.postArriveYaw = null;
+      this.userGoalLock = false;
+      this.eatingTreat = false;
+      this.treatEatEndTimer = 0.0;
     }
   }
 
@@ -319,10 +367,9 @@ export class CatSimV3 {
     else if (this.gazeMode === 'right' || this.gazeMode === 'yarn') this.earTwitchR = Math.max(this.earTwitchR, 0.75);
   }
 
-  _pushOutTable(x, z, pad) {
-    const t = this.tableBox;
-    const mnX = t.minX - pad, mxX = t.maxX + pad;
-    const mnZ = t.minZ - pad, mxZ = t.maxZ + pad;
+  _pushOutBox(box, x, z, pad) {
+    const mnX = box.minX - pad, mxX = box.maxX + pad;
+    const mnZ = box.minZ - pad, mxZ = box.maxZ + pad;
     if (x > mnX && x < mxX && z > mnZ && z < mxZ) {
       const dL = x - mnX, dR = mxX - x, dB = z - mnZ, dF = mxZ - z;
       const m = Math.min(dL, dR, dB, dF);
@@ -334,25 +381,179 @@ export class CatSimV3 {
     return [x, z, 0, 0];
   }
 
+  _pushOutTable(x, z, pad) {
+    return this._pushOutBox(this.tableBox, x, z, pad);
+  }
+
+  _segmentIntersectsBox(ax, az, bx, bz, box, pad) {
+    const mnX = box.minX - pad, mxX = box.maxX + pad;
+    const mnZ = box.minZ - pad, mxZ = box.maxZ + pad;
+    const dx = bx - ax, dz = bz - az;
+    let t0 = 0.0, t1 = 1.0;
+    const clip = (p, q) => {
+      if (Math.abs(p) < 1e-8) return q >= 0;
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+      return true;
+    };
+    if (!clip(-dx, ax - mnX) || !clip(dx, mxX - ax) || !clip(-dz, az - mnZ) || !clip(dz, mxZ - az)) return false;
+    // Only treat genuine interior crossings (ignore grazing an endpoint on the box rim)
+    return (t1 - t0) > 1e-3 && t0 < 0.995 && t1 > 0.005;
+  }
+
+  _navObstacles() {
+    return [
+      { box: this.tableBox, pad: 0.19 },
+      { box: this.bowlMatBox, pad: 0.10 },
+      { box: this.scratcherBox, pad: 0.11 },
+      { box: this.tvConsoleBox, pad: 0.20 },
+    ];
+  }
+
+  _pointClearOfObstacles(x, z, skipIdx = -1) {
+    if (x < -1.16 || x > 1.02 || z < -0.86 || z > 1.08) return false;
+    const obs = this._navObstacles();
+    for (let i = 0; i < obs.length; i++) {
+      if (i === skipIdx) continue;
+      const { box, pad } = obs[i];
+      if (x > box.minX - pad + 0.002 && x < box.maxX + pad - 0.002 &&
+          z > box.minZ - pad + 0.002 && z < box.maxZ + pad - 0.002) return false;
+    }
+    return true;
+  }
+
+  _computeDetourWaypoints(sx, sz, tx, tz) {
+    const obs = this._navObstacles();
+    const pickDetour = (ax, az, bx, bz, depth = 0) => {
+      if (depth >= 3) return [];
+      let hitIdx = -1;
+      for (let i = 0; i < obs.length; i++) {
+        if (this._segmentIntersectsBox(ax, az, bx, bz, obs[i].box, obs[i].pad)) {
+          hitIdx = i;
+          break;
+        }
+      }
+      if (hitIdx < 0) return [];
+      const { box, pad } = obs[hitIdx];
+      const eps = 0.045;
+      const cands = [
+        [box.minX - pad - eps, box.minZ - pad - eps],
+        [box.maxX + pad + eps, box.minZ - pad - eps],
+        [box.minX - pad - eps, box.maxZ + pad + eps],
+        [box.maxX + pad + eps, box.maxZ + pad + eps],
+      ].filter(([cx, cz]) => this._pointClearOfObstacles(cx, cz));
+      if (!cands.length) return [];
+
+      // Try single-corner routes first (prefer zero further collisions, then shortest total length)
+      let best = null;
+      let bestScore = Infinity;
+      for (const [cx, cz] of cands) {
+        let hits = 0;
+        for (const o of obs) {
+          if (this._segmentIntersectsBox(ax, az, cx, cz, o.box, o.pad)) hits++;
+          if (this._segmentIntersectsBox(cx, cz, bx, bz, o.box, o.pad)) hits++;
+        }
+        const len = Math.hypot(cx - ax, cz - az) + Math.hypot(bx - cx, bz - cz);
+        const score = hits * 10 + len;
+        if (score < bestScore) { bestScore = score; best = [[cx, cz], hits]; }
+      }
+      if (best && best[1] === 0) return [best[0]];
+
+      // Try two-corner side wrap (e.g. catBed -> east of bowlMat -> south of bowlMat -> bowlEatStand!)
+      let bestPair = null;
+      let bestPairScore = Infinity;
+      for (let i = 0; i < cands.length; i++) {
+        for (let j = 0; j < cands.length; j++) {
+          if (i === j) continue;
+          const [c1x, c1z] = cands[i], [c2x, c2z] = cands[j];
+          let hits = 0;
+          for (const o of obs) {
+            if (this._segmentIntersectsBox(ax, az, c1x, c1z, o.box, o.pad)) hits++;
+            if (this._segmentIntersectsBox(c1x, c1z, c2x, c2z, o.box, o.pad)) hits++;
+            if (this._segmentIntersectsBox(c2x, c2z, bx, bz, o.box, o.pad)) hits++;
+          }
+          const len = Math.hypot(c1x - ax, c1z - az) + Math.hypot(c2x - c1x, c2z - c1z) + Math.hypot(bx - c2x, bz - c2z);
+          const score = hits * 10 + len;
+          if (score < bestPairScore) { bestPairScore = score; bestPair = [[c1x, c1z], [c2x, c2z], hits]; }
+        }
+      }
+      if (bestPair && bestPair[2] === 0) return [bestPair[0], bestPair[1]];
+      if (best) {
+        const mid = best[0];
+        return [...pickDetour(ax, az, mid[0], mid[1], depth + 1), mid, ...pickDetour(mid[0], mid[1], bx, bz, depth + 1)];
+      }
+      return [];
+    };
+    const wps = pickDetour(sx, sz, tx, tz, 0);
+    wps.push([tx, tz]);
+    return wps;
+  }
+
   _clampCatWalk(x, z) {
     let cx = Math.max(-1.16, Math.min(1.02, x));
-    let cz = Math.max(-0.86, Math.min(0.86, z));
-    const [tx, tz] = this._pushOutTable(cx, cz, 0.19);
-    // Keep pushed position inside room bounds (if pushed past maxX=1.02, snap to front/left edge!)
-    if (tx > 1.02) {
+    let cz = Math.max(-0.86, Math.min(1.08, z)); // Allow strolling forward onto front rug edge to watch TV!
+    const [tx, tz] = this._pushOutBox(this.tableBox, cx, cz, 0.19);
+    cx = tx; cz = tz;
+    if (cx > 1.02) {
       const dFront = Math.abs(cz - (this.tableBox.maxZ + 0.19));
       const dLeft = Math.abs(cx - (this.tableBox.minX - 0.19));
-      if (dLeft <= dFront) return [this.tableBox.minX - 0.19, cz];
-      return [Math.min(1.02, cx), Math.min(0.86, this.tableBox.maxZ + 0.19)];
+      if (dLeft <= dFront) cx = this.tableBox.minX - 0.19;
+      else { cx = Math.min(1.02, x); cz = Math.min(1.08, this.tableBox.maxZ + 0.19); }
     }
-    return [Math.max(-1.16, Math.min(1.02, tx)), Math.max(-0.86, Math.min(0.86, tz))];
+    // Keep cat clear of ceramic bowls & cardboard scratcher base (stand right beside them cleanly!)
+    [cx, cz] = this._pushOutBox(this.bowlMatBox, cx, cz, 0.10);
+    const sxIn = cx, szIn = cz;
+    [cx, cz] = this._pushOutBox(this.scratcherBox, cx, cz, 0.11);
+    if (cx > 1.02) {
+      // Mirror tableBox fallback so the right wall clamp (1.02) never pushes the cat back into scratcherBox!
+      const mx = this.scratcherBox.minX - 0.11;
+      const mnz = this.scratcherBox.minZ - 0.11;
+      const mxz = this.scratcherBox.maxZ + 0.11;
+      const dL = Math.abs(sxIn - mx), dB = Math.abs(szIn - mnz), dF = Math.abs(szIn - mxz);
+      const m = Math.min(dL, dB, dF);
+      if (m === dL) { cx = mx; cz = szIn; }
+      else if (m === dB) { cx = Math.min(1.02, sxIn); cz = Math.max(-0.86, mnz); }
+      else { cx = Math.min(1.02, sxIn); cz = Math.min(1.08, mxz); }
+    }
+    [cx, cz] = this._pushOutBox(this.tvConsoleBox, cx, cz, 0.20);
+    return [Math.max(-1.16, Math.min(1.02, cx)), Math.max(-0.86, Math.min(1.08, cz))];
+  }
+
+  _pushYarnOutBox(box, x, z, pad) {
+    const [px, pz, nx, nz] = this._pushOutBox(box, x, z, pad);
+    if (nx === 0 && nz === 0) return [px, pz, 0, 0];
+    // If the shortest push-out face lands outside yarn wall bounds, pick the nearest IN-BOUNDS face!
+    if (px < -1.25 || px > 1.05 || pz < -0.92 || pz > 0.96) {
+      const cands = [
+        [box.minX - pad, z, -1, 0],
+        [box.maxX + pad, z, 1, 0],
+        [x, box.minZ - pad, 0, -1],
+        [x, box.maxZ + pad, 0, 1],
+      ].filter(([cx, cz]) => cx >= -1.25 && cx <= 1.05 && cz >= -0.92 && cz <= 0.96);
+      if (cands.length) {
+        cands.sort((a, b) => Math.hypot(a[0] - x, a[1] - z) - Math.hypot(b[0] - x, b[1] - z));
+        return cands[0];
+      }
+    }
+    return [Math.max(-1.25, Math.min(1.05, px)), Math.max(-0.92, Math.min(0.96, pz)), nx, nz];
   }
 
   // Turn head FIRST toward destination before steering body forward!
-  walkTo(x, z, finishAction = 'sit') {
+  walkTo(x, z, finishAction = 'sit', finishYaw = null) {
     const [cx, cz] = this._clampCatWalk(x, z);
-    this.targetPos = [cx, cz];
+    const wps = this._computeDetourWaypoints(this.pos[0], this.pos[2], cx, cz);
+    this.waypoints = wps;
+    this.targetPos = wps[0];
     this.finishAction = finishAction;
+    this.finishYaw = finishYaw;
+    this.postArriveYaw = null;
+    this.laser.active = false;
+    this.userGoalLock = true;
+    this.eatingTreat = false;
+    this.treatEatEndTimer = 0.0;
+    this._stuckTimer = 0.0;
+    this._stuckRefPos = [this.pos[0], this.pos[2]];
     this.gazeMode = 'custom';
     this.gazeCustomPos = [cx, this.rugTopY + 0.14, cz];
     this.gazeTimer = 2.8;
@@ -360,7 +561,51 @@ export class CatSimV3 {
   }
 
   napInBed() {
-    this.walkTo(this.catBed[0], this.catBed[2], 'sleep');
+    this.walkTo(this.catBed[0], this.catBed[2], 'sleep', 0.55);
+  }
+
+  feedCat(audio = null) {
+    this.kibbleLevel = 1.0;
+    if (audio) audio.kibblePour();
+    this.walkTo(this.bowlEatStand[0], this.bowlEatStand[1], 'eat', Math.PI);
+  }
+
+  giveWater(audio = null) {
+    this.waterLevel = 1.0;
+    if (audio) audio.lapWater();
+    this.walkTo(this.bowlDrinkStand[0], this.bowlDrinkStand[1], 'drink', Math.PI);
+  }
+
+  goScratch() {
+    const yaw = Math.atan2(this.scratcher[0] - this.scratchStand[0], this.scratcher[2] - this.scratchStand[1]);
+    this.walkTo(this.scratchStand[0], this.scratchStand[1], 'scratch', yaw);
+  }
+
+  watchTV(channel = null) {
+    if (channel !== null) this.tvChannel = ((channel % 4) + 4) % 4;
+    else if (this.tvChannel === 0) this.tvChannel = 1;
+    this.walkTo(this.tvWatchStand[0], this.tvWatchStand[1], 'watch_tv', 0.0);
+  }
+
+  tossTreat(x, z) {
+    const [tx, tz] = this._clampCatWalk(x, z);
+    this.treat.pos = [tx, this.rugTopY + 0.22, tz];
+    this.treat.vel = [(Math.random() - 0.5) * 0.25, 0.9, (Math.random() - 0.5) * 0.25];
+    this.treat.yaw = Math.random() * Math.PI * 2;
+    this.treat.active = true;
+    this.walkTo(tx, tz, 'eat', null);
+    this.eatingTreat = true;
+    this.treatEatEndTimer = 0.0;
+  }
+
+  getTreatWorldMatrix() {
+    const c = Math.cos(this.treat.yaw), s = Math.sin(this.treat.yaw);
+    return new Float32Array([
+       c, 0, -s, 0,
+       0, 1,  0, 0,
+       s, 0,  c, 0,
+      this.treat.pos[0], this.treat.pos[1], this.treat.pos[2], 1,
+    ]);
   }
 
   tossYarn(vx, vz) {
@@ -415,9 +660,9 @@ export class CatSimV3 {
       this.blinkProgress += (0.58 - this.blinkProgress) * Math.min(1, cdt * 3.5);
     } else if (this.action === 'groom') {
       this.blinkProgress += (0.45 - this.blinkProgress) * Math.min(1, cdt * 3.5);
-    } else if (this.action === 'belly') {
-      this.blinkProgress += (0.38 - this.blinkProgress) * Math.min(1, cdt * 3.5);
-    } else if (this.action === 'pounce') {
+    } else if (this.action === 'belly' || this.action === 'eat' || this.action === 'drink') {
+      this.blinkProgress += (0.36 - this.blinkProgress) * Math.min(1, cdt * 3.5);
+    } else if (this.action === 'pounce' || this.action === 'watch_tv') {
       this.blinkProgress += (0.0 - this.blinkProgress) * Math.min(1, cdt * 12.0);
     } else {
       this.blinkTimer -= cdt;
@@ -475,7 +720,7 @@ export class CatSimV3 {
     if (y.pos[2] < -0.92) { y.pos[2] = -0.92; y.vel[2] = Math.abs(y.vel[2]) * 0.65; }
     if (y.pos[2] >  0.96) { y.pos[2] =  0.96; y.vel[2] = -Math.abs(y.vel[2]) * 0.65; }
     // Bounce yarn cleanly off coffee table legs/perimeter & cat bed bolster rim!
-    const [ytx, ytz, ynx, ynz] = this._pushOutTable(y.pos[0], y.pos[2], y.radius + 0.03);
+    const [ytx, ytz, ynx, ynz] = this._pushYarnOutBox(this.tableBox, y.pos[0], y.pos[2], y.radius + 0.03);
     if (ynx !== 0 || ynz !== 0) {
       y.pos[0] = ytx; y.pos[2] = ytz;
       if (ynx !== 0 && y.vel[0] * ynx < 0) y.vel[0] = -y.vel[0] * 0.60;
@@ -492,13 +737,70 @@ export class CatSimV3 {
       const vn = y.vel[0] * rx + y.vel[2] * rz;
       if (vn < 0) { y.vel[0] -= 1.55 * vn * rx; y.vel[2] -= 1.55 * vn * rz; }
     }
+    // Keep yarn clear of food bowls & corrugated scratcher (with right-wall in-bounds face fallback!)
+    for (const bx of [this.bowlMatBox, this.scratcherBox]) {
+      const [bxp, bzp, bnx, bnz] = this._pushYarnOutBox(bx, y.pos[0], y.pos[2], y.radius + 0.02);
+      if (bnx !== 0 || bnz !== 0) {
+        y.pos[0] = bxp; y.pos[2] = bzp;
+        if (bnx !== 0 && y.vel[0] * bnx < 0) y.vel[0] = -y.vel[0] * 0.55;
+        if (bnz !== 0 && y.vel[2] * bnz < 0) y.vel[2] = -y.vel[2] * 0.55;
+      }
+    }
 
-    // Chase laser dot or moving yarn ball automatically
+    // Mini salmon fish treat physics + eating consumption!
+    if (this.treat.active) {
+      const tr = this.treat;
+      const tFloor = this.getFloorY(tr.pos[0], tr.pos[2]) + 0.010;
+      if (tr.pos[1] > tFloor + 1e-4 || tr.vel[1] > 0.01) {
+        tr.vel[1] -= 9.8 * cdt;
+        tr.pos[1] += tr.vel[1] * cdt;
+        tr.pos[0] += tr.vel[0] * cdt;
+        tr.pos[2] += tr.vel[2] * cdt;
+        if (tr.pos[1] <= tFloor) {
+          tr.pos[1] = tFloor;
+          if (tr.vel[1] < -0.5) tr.vel[1] = -tr.vel[1] * 0.25;
+          else { tr.vel[1] = 0; tr.vel[0] *= 0.2; tr.vel[2] *= 0.2; }
+        }
+      }
+      const dTreat = Math.hypot(this.pos[0] - tr.pos[0], this.pos[2] - tr.pos[2]);
+      if (this.action === 'eat' && dTreat < 0.28 && this.actionTimer > 1.8) {
+        tr.active = false;
+        this.treatEatEndTimer = 1.2;
+        this.greetingHearts = 1.0;
+        this.intimacy = Math.min(100, this.intimacy + 4.0);
+        if (audio) audio.trill();
+      }
+    } else if (this.eatingTreat && this.action === 'eat' && this.treatEatEndTimer > 0) {
+      this.treatEatEndTimer -= cdt;
+      if (this.treatEatEndTimer <= 0) {
+        this.eatingTreat = false;
+        this.setAction('sit');
+      }
+    }
+
+    // Periodic cozy prop ASMR sounds & water ripples while eating/drinking/scratching/watching TV!
+    this.drinkRipple = Math.max(0, this.drinkRipple - cdt * 1.4);
+    this.propSfxTimer += cdt;
+    if (this.action === 'eat' && (!this.eatingTreat || this.treat.active) && this.propSfxTimer > 0.52) {
+      this.propSfxTimer = 0;
+      if (audio) audio.crunch();
+    } else if (this.action === 'drink') {
+      this.drinkRipple = 1.0;
+      if (this.propSfxTimer > 0.45) { this.propSfxTimer = 0; if (audio) audio.lapWater(); }
+    } else if (this.action === 'scratch' && this.propSfxTimer > 0.42) {
+      this.propSfxTimer = 0;
+      if (audio) audio.cardboardScratch();
+    } else if (this.action === 'watch_tv' && this.tvChannel > 0 && this.propSfxTimer > 2.2) {
+      this.propSfxTimer = 0;
+      if (audio) audio.tvCrackle(this.tvChannel);
+    }
+
+    // Chase laser dot or moving yarn ball automatically (unless an explicit user command holds lock!)
     const yarnSpeed = Math.hypot(y.vel[0], y.vel[2]);
-    if (this.tool === 'laser' && this.laser.active) {
+    if (!this.userGoalLock && this.tool === 'laser' && this.laser.active) {
       this.targetPos = this._clampCatWalk(this.laser.pos[0], this.laser.pos[2]);
       if (this.action !== 'pounce') this.setAction('pounce');
-    } else if (this.tool === 'yarn' && yarnSpeed > 0.14) {
+    } else if (!this.userGoalLock && this.tool === 'yarn' && yarnSpeed > 0.14) {
       this.targetPos = this._clampCatWalk(y.pos[0], y.pos[2]);
       if (this.action !== 'pounce') this.setAction('pounce');
     }
@@ -520,13 +822,14 @@ export class CatSimV3 {
       }
     }
 
-    // Smooth ground locomotion
+    // Smooth ground locomotion (supports multi-waypoint detour routing + smooth arrival yaw easing!)
     let wantSpeed = 0.0;
     if (this.targetPos && (this.action === 'walk' || this.action === 'pounce')) {
       const dx = this.targetPos[0] - this.pos[0];
       const dz = this.targetPos[1] - this.pos[2];
       const d = Math.hypot(dx, dz);
-      const stopDist = this.action === 'pounce' ? 0.15 : 0.055;
+      const isFinalWp = this.waypoints.length <= 1;
+      const stopDist = this.action === 'pounce' ? 0.15 : (isFinalWp ? 0.055 : 0.09);
       if (d > stopDist) {
         const tgtYaw = Math.atan2(dx, dz);
         const dyaw = angleWrap(tgtYaw - this.yaw);
@@ -534,12 +837,38 @@ export class CatSimV3 {
         wantSpeed = this.action === 'pounce' ? Math.min(0.88, d * 1.85) : Math.min(0.40, d * 1.25);
         wantSpeed *= Math.max(0.24, Math.cos(dyaw * 0.7));
       } else {
-        wantSpeed = 0.0;
-        if (this.action === 'walk') {
+        if (this.action === 'walk' && this.waypoints.length > 1) {
+          this.waypoints.shift();
+          this.targetPos = this.waypoints[0];
+          this._stuckTimer = 0.0;
+          this._stuckRefPos = [this.pos[0], this.pos[2]];
+        } else if (this.action === 'walk') {
+          wantSpeed = 0.0;
+          const nextAct = this.finishAction || 'sit';
+          let nextYaw = this.finishYaw;
+          if (nextAct === 'eat' && !this.eatingTreat && Math.hypot(this.pos[0] - this.foodBowl[0], this.pos[2] - this.foodBowl[2]) < 0.45) {
+            nextYaw = Math.atan2(this.foodBowl[0] - this.pos[0], this.foodBowl[2] - this.pos[2]);
+          } else if (nextAct === 'drink') {
+            nextYaw = Math.atan2(this.waterBowl[0] - this.pos[0], this.waterBowl[2] - this.pos[2]);
+          }
+          const wasTreat = this.eatingTreat;
           this.targetPos = null;
-          this.setAction(this.finishAction || 'sit');
-          this.finishAction = 'sit';
+          this.waypoints = [];
+          this.setAction(nextAct);
+          if (wasTreat && nextAct === 'eat') this.eatingTreat = true;
+          this.postArriveYaw = (nextYaw !== null && nextYaw !== undefined) ? nextYaw : null;
+          this.userGoalLock = (nextAct !== 'sit' && nextAct !== 'idle');
+        } else {
+          wantSpeed = 0.0;
         }
+      }
+    } else if (this.postArriveYaw !== null) {
+      const dy = angleWrap(this.postArriveYaw - this.yaw);
+      if (Math.abs(dy) < 0.025) {
+        this.yaw = this.postArriveYaw;
+        this.postArriveYaw = null;
+      } else {
+        this.yaw += dy * Math.min(1.0, cdt * 5.2);
       }
     }
 
@@ -550,6 +879,22 @@ export class CatSimV3 {
       const [cx, cz] = this._clampCatWalk(nx, nz);
       this.pos[0] = cx;
       this.pos[2] = cz;
+      // Fallback detour refresh if physically pinned against an obstacle rim for >0.65s
+      if (this.action === 'walk' && this.waypoints.length > 0) {
+        if (!this._stuckRefPos) this._stuckRefPos = [this.pos[0], this.pos[2]];
+        this._stuckTimer += cdt;
+        if (this._stuckTimer > 0.65) {
+          const moved = Math.hypot(this.pos[0] - this._stuckRefPos[0], this.pos[2] - this._stuckRefPos[1]);
+          if (moved < 0.025) {
+            const goal = this.waypoints[this.waypoints.length - 1];
+            const re = this._computeDetourWaypoints(this.pos[0], this.pos[2], goal[0], goal[1]);
+            this.waypoints = re;
+            this.targetPos = re[0];
+          }
+          this._stuckTimer = 0.0;
+          this._stuckRefPos = [this.pos[0], this.pos[2]];
+        }
+      }
       const phaseIdx = Math.floor(this.clipTime * 4.0);
       if (phaseIdx !== this.lastStepPhase) {
         this.lastStepPhase = phaseIdx;
@@ -563,20 +908,25 @@ export class CatSimV3 {
     const targetFloorY = this.getFloorY(this.pos[0], this.pos[2]);
     this.pos[1] += (targetFloorY - this.pos[1]) * Math.min(1.0, cdt * 9.0);
 
-    // Gentle autonomous cozy living-room loop when untouched (let sleeping cats nap peacefully longer!)
+    // Gentle autonomous cozy living-room loop when untouched (sleep/watch_tv hold longer!)
     if (this.petting < 0.05 && this.tool !== 'laser') {
       this.autoIdleSec += cdt;
-      const idleLimit = this.action === 'sleep' ? 36.0 : 12.0;
+      const idleLimit = this.action === 'sleep' ? 36.0 : (this.action === 'watch_tv' ? 45.0 : (this.action === 'eat' ? 7.5 : (this.action === 'drink' ? 5.8 : (this.action === 'scratch' ? 5.2 : 12.0))));
       if (this.autoMode && this.autoIdleSec > idleLimit) {
         this.autoIdleSec = 0.0;
-        const r = Math.random();
-        if (r < 0.22) this.walkTo((Math.random() - 0.5) * 0.9, -0.25 + Math.random() * 0.65, 'sit');
-        else if (r < 0.36) this.napInBed();
-        else if (r < 0.52) this.setAction('stretch');
-        else if (r < 0.68) this.setAction('groom');
-        else if (r < 0.82) this.setAction('belly');
-        else if (r < 0.92) this.setAction('knead');
-        else this.setAction('idle');
+        if (this.action === 'eat' || this.action === 'drink' || this.action === 'scratch') {
+          this.setAction('sit');
+        } else {
+          const r = Math.random();
+          if (r < 0.20) this.walkTo((Math.random() - 0.5) * 0.9, -0.25 + Math.random() * 0.65, 'sit');
+          else if (r < 0.34) this.napInBed();
+          else if (r < 0.46) this.setAction('stretch');
+          else if (r < 0.58) this.setAction('groom');
+          else if (r < 0.70) this.setAction('belly');
+          else if (r < 0.80) this.setAction('knead');
+          else if (r < 0.90 && this.tvChannel > 0) this.watchTV();
+          else this.setAction('idle');
+        }
       }
     } else {
       this.autoIdleSec = 0.0;
@@ -620,6 +970,14 @@ export class CatSimV3 {
       } else if (this.action === 'stretch') {
         yawLim = 0.28; pitchLim = 0.16; rollLim = 0.12;
         tgtYaw = 0.18 * Math.sin(this.time * 1.1);
+      } else if (this.action === 'eat' || this.action === 'drink' || this.action === 'scratch') {
+        yawLim = 0.10; pitchLim = 0.08; rollLim = 0.05;
+        tgtYaw = 0.0; tgtPitch = 0.0; tgtRoll = 0.0;
+      } else if (this.action === 'watch_tv') {
+        yawLim = 0.45; pitchLim = 0.24; rollLim = 0.15;
+        tgtYaw = 0.24 * Math.sin(this.time * 1.1);
+        tgtPitch = -0.10 + 0.08 * Math.sin(this.time * 1.7);
+        tgtRoll = tgtYaw * 0.22;
       } else {
         // idle / sit / walk / pounce: natural forward focus + curious left-right room scanning!
         if (this.tool === 'laser' && this.laser.active) {
@@ -777,7 +1135,7 @@ export class CatSimV3 {
       this.curQ[idx] = qNorm(qMul(dqLocal, this.curQ[idx]));
     };
 
-    const curledPose = (this.action === 'sleep' || this.action === 'belly');
+    const curledPose = (this.action === 'belly');
     if (!curledPose && (this.action === 'idle' || this.action === 'sit' || this.action === 'walk' || this.action === 'pounce' || this.action === 'knead')) {
       applyCatSpaceDelta('Chest', this.headYaw * 0.12, this.headPitch * 0.08, 0, false);
     }

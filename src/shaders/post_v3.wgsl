@@ -84,7 +84,12 @@ fn agxPortraTone(colIn : vec3f, golden : f32, night : f32, satBoost : f32) -> ve
 
   c = agxOutset * c;
   // Back to linear display space (matches AgX ~2.2 curve)
-  return pow(max(c, vec3f(0.0)), vec3f(2.2));
+  return pow(max(c, vec3f(1e-5)), vec3f(2.2));
+}
+
+fn sanitizeHdr(s : vec3f) -> vec3f {
+  let clean = select(vec3f(0.0), s, s == s);
+  return clamp(clean, vec3f(0.0), vec3f(32.0));
 }
 
 @fragment
@@ -97,7 +102,7 @@ fn fsMain(in : VSOut) -> @location(0) vec4f {
   let grainScale = select(P.grade.z, 1.0, P.grade.z < 0.001);
   let satBoost = select(P.grade.w, 1.04, P.grade.w < 0.01);
 
-  var col = textureSampleLevel(hdrTex, sampL, in.uv, 0.0).rgb * expo;
+  var col = sanitizeHdr(textureSampleLevel(hdrTex, sampL, in.uv, 0.0).rgb) * expo;
 
   // Dual-ring 16-tap warm sunlit window & pleated lampshade bloom (strictly luminance-gated!)
   let r1 = inv * 5.0;
@@ -107,8 +112,8 @@ fn fsMain(in : VSOut) -> @location(0) vec4f {
   for (var i = 0; i < 8; i++) {
     let ang = f32(i) * 0.78539816;
     let dir = vec2f(cos(ang), sin(ang));
-    let s1 = textureSampleLevel(hdrTex, sampL, clamp(in.uv + dir * r1, vec2f(0.001), vec2f(0.999)), 0.0).rgb * expo;
-    let s2 = textureSampleLevel(hdrTex, sampL, clamp(in.uv + dir * r2, vec2f(0.001), vec2f(0.999)), 0.0).rgb * expo;
+    let s1 = sanitizeHdr(textureSampleLevel(hdrTex, sampL, clamp(in.uv + dir * r1, vec2f(0.001), vec2f(0.999)), 0.0).rgb) * expo;
+    let s2 = sanitizeHdr(textureSampleLevel(hdrTex, sampL, clamp(in.uv + dir * r2, vec2f(0.001), vec2f(0.999)), 0.0).rgb) * expo;
     let g1 = smoothstep(0.95, 2.35, luma(s1));
     let g2 = smoothstep(1.10, 2.65, luma(s2));
     bloom += max(s1 - vec3f(0.88), vec3f(0.0)) * g1 * 0.65;

@@ -1,0 +1,57 @@
+{
+  "version": "8.0",
+  "foodBowlCenter": [
+    -0.862,
+    0.04,
+    0.28
+  ],
+  "waterBowlCenter": [
+    -0.698,
+    0.064,
+    0.28
+  ],
+  "bowlMatBox": {
+    "minX": -0.98,
+    "maxX": -0.58,
+    "minZ": 0.16,
+    "maxZ": 0.4
+  },
+  "bowlEatStandPos": [
+    -0.862,
+    0.53
+  ],
+  "bowlDrinkStandPos": [
+    -0.698,
+    0.53
+  ],
+  "scratcherCenter": [
+    0.9,
+    0.072,
+    0.62
+  ],
+  "scratcherBox": {
+    "minX": 0.65,
+    "maxX": 1.15,
+    "minZ": 0.46,
+    "maxZ": 0.78
+  },
+  "scratchStandPos": [
+    0.54,
+    0.7
+  ],
+  "tvCenter": [
+    0.0,
+    0.87,
+    2.921
+  ],
+  "tvConsoleBox": {
+    "minX": -0.82,
+    "maxX": 0.82,
+    "minZ": 2.67,
+    "maxZ": 3.11
+  },
+  "tvWatchStandPos": [
+    0.02,
+    1.04
+  ]
+}
