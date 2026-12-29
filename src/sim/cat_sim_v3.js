@@ -207,6 +207,8 @@ export class CatSimV3 {
       radius: 0.055,
       active: true,
     };
+    this.yarnBatCooldown = 0.0;
+    this.yarnBatsLeft = 0;
     this.laser = { pos: [0.22, this.rugTopY + 0.002, 0.24], active: false };
     this.touch = { pos: [0, 0.28, 0], dir: [0, 0, 0], strength: 0, uv: [0.5, 0.5] };
   }
@@ -332,6 +334,8 @@ export class CatSimV3 {
     this.yarn.vel[0] = Math.max(-2.6, Math.min(2.6, vx));
     this.yarn.vel[2] = Math.max(-2.6, Math.min(2.6, vz));
     this.yarn.vel[1] = 0.68;
+    this.yarnBatCooldown = 0.35;
+    this.yarnBatsLeft = 2; // playfully bat up to twice, then let the ball settle naturally!
     this.setAction('pounce');
   }
 
@@ -403,23 +407,33 @@ export class CatSimV3 {
     const tgtPupil = Math.min(1.0, Math.max(0.14, 0.20 + nightMix * 0.65 + excited * 0.52));
     this.pupilDilation += (tgtPupil - this.pupilDilation) * Math.min(1, cdt * 4.5);
 
-    // Yarn ball rolling & bounce physics
+    // Yarn ball rolling & bounce physics (zero idle jitter at ANY framerate 15..240 FPS!)
     const y = this.yarn;
-    y.pos[0] += y.vel[0] * cdt;
-    y.pos[1] += y.vel[1] * cdt;
-    y.pos[2] += y.vel[2] * cdt;
-    y.vel[1] -= 9.8 * cdt;
+    this.yarnBatCooldown = Math.max(0, this.yarnBatCooldown - cdt);
     const yarnFloor = this.getFloorY(y.pos[0], y.pos[2]);
-    if (y.pos[1] < yarnFloor + y.radius) {
-      y.pos[1] = yarnFloor + y.radius;
-      if (Math.abs(y.vel[1]) > 0.25) {
+    const restY = yarnFloor + y.radius;
+    const airborne = y.pos[1] > restY + 1e-4 || y.vel[1] > 0.01;
+    if (airborne) {
+      y.vel[1] -= 9.8 * cdt;
+      y.pos[1] += y.vel[1] * cdt;
+    } else {
+      y.pos[1] = restY;
+      y.vel[1] = 0;
+    }
+    y.pos[0] += y.vel[0] * cdt;
+    y.pos[2] += y.vel[2] * cdt;
+    if (y.pos[1] <= restY) {
+      y.pos[1] = restY;
+      if (y.vel[1] < -0.55) {
         if (audio) audio.yarnBounce(Math.abs(y.vel[1]));
         y.vel[1] = -y.vel[1] * 0.38;
+        if (y.vel[1] < 0.22) y.vel[1] = 0;
       } else {
         y.vel[1] = 0;
       }
-      const fric = Math.exp(-cdt * 2.5);
+      const fric = Math.exp(-cdt * 2.8);
       y.vel[0] *= fric; y.vel[2] *= fric;
+      if (Math.hypot(y.vel[0], y.vel[2]) < 0.012) { y.vel[0] = 0; y.vel[2] = 0; }
       y.rot[0] += (y.vel[2] / y.radius) * cdt;
       y.rot[2] -= (y.vel[0] / y.radius) * cdt;
     }
@@ -429,22 +443,30 @@ export class CatSimV3 {
     if (y.pos[2] >  0.96) { y.pos[2] =  0.96; y.vel[2] = -Math.abs(y.vel[2]) * 0.65; }
 
     // Chase laser dot or moving yarn ball automatically
+    const yarnSpeed = Math.hypot(y.vel[0], y.vel[2]);
     if (this.tool === 'laser' && this.laser.active) {
       this.targetPos = [this.laser.pos[0], this.laser.pos[2]];
       if (this.action !== 'pounce') this.setAction('pounce');
-    } else if (this.tool === 'yarn' && Math.hypot(y.vel[0], y.vel[2]) > 0.12) {
+    } else if (this.tool === 'yarn' && yarnSpeed > 0.14) {
       this.targetPos = [y.pos[0], y.pos[2]];
       if (this.action !== 'pounce') this.setAction('pounce');
     }
 
-    // Bat yarn ball playfully on catch!
+    // Bat yarn ball playfully on catch (with cooldown & finite bat count so it never loops forever!)
     const distYarn = Math.hypot(this.pos[0] - y.pos[0], this.pos[2] - y.pos[2]);
-    if (this.action === 'pounce' && distYarn < 0.25 && this.tool !== 'laser') {
-      const ang = this.yaw + (Math.random() - 0.5) * 0.8;
-      y.vel[0] += Math.sin(ang) * 1.15;
-      y.vel[2] += Math.cos(ang) * 1.15;
-      y.vel[1] += 0.34;
-      if (audio) audio.yarnBounce(1.1);
+    if (this.action === 'pounce' && this.tool !== 'laser') {
+      if (distYarn < 0.25 && this.yarnBatCooldown <= 0 && this.yarnBatsLeft > 0) {
+        const ang = this.yaw + (Math.random() - 0.5) * 0.8;
+        y.vel[0] = Math.sin(ang) * 0.95;
+        y.vel[2] = Math.cos(ang) * 0.95;
+        y.vel[1] = 0.26;
+        this.yarnBatCooldown = 0.95;
+        this.yarnBatsLeft--;
+        if (audio) audio.yarnBounce(0.8);
+      } else if (yarnSpeed < 0.04 && y.vel[1] === 0 && distYarn < 0.30) {
+        this.targetPos = null;
+        this.setAction('sit');
+      }
     }
 
     // Smooth ground locomotion
@@ -553,7 +575,8 @@ export class CatSimV3 {
           const scanWave = Math.sin(this.time * 1.15);
           const scanYaw = 0.28 * scanWave;
           if (this.targetPos) {
-            const steer = angleWrap(Math.atan2(this.targetPos[0] - catHeadOrigin[0], this.targetPos[2] - catHeadOrigin[2]) - this.yaw);
+            // CRITICAL FIX: targetPos is 2D [x, z] (NOT [x, y, z]!) — targetPos[2] was undefined -> NaN poisoned Chest/Head/FrontLegs!
+            const steer = angleWrap(Math.atan2(this.targetPos[0] - catHeadOrigin[0], this.targetPos[1] - catHeadOrigin[2]) - this.yaw);
             tgtYaw = Math.max(-yawLim, Math.min(yawLim, steer * 0.50 + scanYaw * 0.65));
           } else {
             tgtYaw = Math.max(-yawLim, Math.min(yawLim, scanYaw));
@@ -592,7 +615,13 @@ export class CatSimV3 {
       }
     }
 
-    // Critically-damped smooth spring so turns look organic & alive (zero robotic snap!)
+    // Finite-value guard + critically-damped smooth spring (prevents any NaN from ever poisoning skeleton!)
+    if (!Number.isFinite(tgtYaw)) tgtYaw = 0.0;
+    if (!Number.isFinite(tgtPitch)) tgtPitch = 0.0;
+    if (!Number.isFinite(tgtRoll)) tgtRoll = 0.0;
+    if (!Number.isFinite(this.headYaw) || !Number.isFinite(this.headYawVel)) { this.headYaw = 0.0; this.headYawVel = 0.0; }
+    if (!Number.isFinite(this.headPitch) || !Number.isFinite(this.headPitchVel)) { this.headPitch = 0.0; this.headPitchVel = 0.0; }
+    if (!Number.isFinite(this.headRoll) || !Number.isFinite(this.headRollVel)) { this.headRoll = 0.0; this.headRollVel = 0.0; }
     const k = 28.0, damp = 10.6;
     this.headYawVel += ((tgtYaw - this.headYaw) * k - this.headYawVel * damp) * cdt;
     this.headPitchVel += ((tgtPitch - this.headPitch) * k - this.headPitchVel * damp) * cdt;
