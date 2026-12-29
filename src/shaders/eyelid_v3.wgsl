@@ -27,7 +27,7 @@ struct CatFrame {
 };
 
 @group(0) @binding(0) var<uniform> F : CatFrame;
-@group(0) @binding(1) var<storage, read> skinMats : array<mat4x4f>;
+@group(0) @binding(1) var<storage, read> skinDQ : array<vec4f>;
 @group(0) @binding(2) var sampCmp : sampler_comparison;
 @group(0) @binding(3) var tShadow : texture_depth_2d;
 
@@ -90,13 +90,32 @@ fn sampleShadowPCF(lightClip : vec4f, ndl : f32) -> f32 {
 
 @vertex
 fn vsEyelid(in : VSIn) -> VSOut {
-  let m0 = skinMats[in.joints.x];
-  let m1 = skinMats[in.joints.y];
-  let m2 = skinMats[in.joints.z];
-  let m3 = skinMats[in.joints.w];
-  let skinM = m0 * in.weights.x + m1 * in.weights.y + m2 * in.weights.z + m3 * in.weights.w;
-  let wp = (F.catWorld * (skinM * vec4f(in.pos, 1.0))).xyz;
-  let wn = safeNorm((F.catWorld * (skinM * vec4f(in.norm, 0.0))).xyz);
+  let r0 = skinDQ[in.joints.x * 2u];
+  let d0 = skinDQ[in.joints.x * 2u + 1u];
+  let r1 = skinDQ[in.joints.y * 2u];
+  let d1 = skinDQ[in.joints.y * 2u + 1u];
+  let r2 = skinDQ[in.joints.z * 2u];
+  let d2 = skinDQ[in.joints.z * 2u + 1u];
+  let r3 = skinDQ[in.joints.w * 2u];
+  let d3 = skinDQ[in.joints.w * 2u + 1u];
+  var refR = r0;
+  var maxW = in.weights.x;
+  if (in.weights.y > maxW) { refR = r1; maxW = in.weights.y; }
+  if (in.weights.z > maxW) { refR = r2; maxW = in.weights.z; }
+  if (in.weights.w > maxW) { refR = r3; }
+  let s0 = in.weights.x * select(1.0, -1.0, dot(refR, r0) < 0.0);
+  let s1 = in.weights.y * select(1.0, -1.0, dot(refR, r1) < 0.0);
+  let s2 = in.weights.z * select(1.0, -1.0, dot(refR, r2) < 0.0);
+  let s3 = in.weights.w * select(1.0, -1.0, dot(refR, r3) < 0.0);
+  let br = r0 * s0 + r1 * s1 + r2 * s2 + r3 * s3;
+  let bd = d0 * s0 + d1 * s1 + d2 * s2 + d3 * s3;
+  let len = max(length(br), 1e-6);
+  let qr = br / len; let qd = bd / len;
+  let skP = in.pos + 2.0 * cross(qr.xyz, cross(qr.xyz, in.pos) + qr.w * in.pos)
+          + 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+  let skN = in.norm + 2.0 * cross(qr.xyz, cross(qr.xyz, in.norm) + qr.w * in.norm);
+  let wp = (F.catWorld * vec4f(skP, 1.0)).xyz;
+  let wn = safeNorm((F.catWorld * vec4f(skN, 0.0)).xyz);
 
   var o : VSOut;
   o.clipPos = F.viewProj * vec4f(wp, 1.0);

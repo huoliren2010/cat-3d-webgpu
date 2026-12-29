@@ -204,7 +204,7 @@ export class CatRendererV3 {
     this.furStepBuf = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
     const jointCount = Math.max(1, (catGlb.bones || []).length);
-    this.skinBuf = device.createBuffer({ size: jointCount * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.skinBuf = device.createBuffer({ size: jointCount * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 
     // Upload Hero Cat, Whiskers & Eyelids parts separately!
     this.catBodyParts = [];
@@ -652,8 +652,8 @@ export class CatRendererV3 {
     const catFwd = [Math.sin(sim.yaw), 0, Math.cos(sim.yaw)];
     const yarnWorld = sim.getYarnWorldMatrix();
 
-    // Update GPU skinning buffer
-    dev.queue.writeBuffer(this.skinBuf, 0, sim.skinData);
+    // Update GPU volume-preserving Dual Quaternion skinning buffer (half bandwidth, zero joint collapse!)
+    dev.queue.writeBuffer(this.skinBuf, 0, sim.skinDQ);
 
     // Compute live dynamic TV screen bounce color (for flickering fireplace / sunlit birds / aqua koi!)
     const tvCh = sim.tvChannel | 0;

@@ -56,7 +56,7 @@ fn ruffleZoneBoost(rp : vec3f, faceDist : f32) -> f32 {
 }
 
 @group(0) @binding(0) var<uniform> F : CatFrame;
-@group(0) @binding(1) var<storage, read> skinMats : array<mat4x4f>;
+@group(0) @binding(1) var<storage, read> skinDQ : array<vec4f>; // 2 vec4f per bone: (qr, qd) Dual Quaternion!
 @group(0) @binding(2) var sampL : sampler;                // linear; U repeat, V clamp-to-edge recommended
 @group(0) @binding(3) var sampCmp : sampler_comparison;
 @group(0) @binding(4) var tAlbedo : texture_2d<f32>;      // sRGB-encoded bytes (rgba8unorm)
@@ -224,12 +224,47 @@ fn sampleShadowPCF(lightClip : vec4f, ndl : f32) -> f32 {
   return acc / 9.0;
 }
 
+fn blendDQ(joints : vec4u, weights : vec4f) -> array<vec4f, 2> {
+  let r0 = skinDQ[joints.x * 2u];
+  let d0 = skinDQ[joints.x * 2u + 1u];
+  var r1 = skinDQ[joints.y * 2u];
+  var d1 = skinDQ[joints.y * 2u + 1u];
+  var r2 = skinDQ[joints.z * 2u];
+  var d2 = skinDQ[joints.z * 2u + 1u];
+  var r3 = skinDQ[joints.w * 2u];
+  var d3 = skinDQ[joints.w * 2u + 1u];
+  var refR = r0;
+  var maxW = weights.x;
+  if (weights.y > maxW) { refR = r1; maxW = weights.y; }
+  if (weights.z > maxW) { refR = r2; maxW = weights.z; }
+  if (weights.w > maxW) { refR = r3; }
+  let br = r0 * (weights.x * select(1.0, -1.0, dot(refR, r0) < 0.0))
+         + r1 * (weights.y * select(1.0, -1.0, dot(refR, r1) < 0.0))
+         + r2 * (weights.z * select(1.0, -1.0, dot(refR, r2) < 0.0))
+         + r3 * (weights.w * select(1.0, -1.0, dot(refR, r3) < 0.0));
+  let bd = d0 * (weights.x * select(1.0, -1.0, dot(refR, r0) < 0.0))
+         + d1 * (weights.y * select(1.0, -1.0, dot(refR, r1) < 0.0))
+         + d2 * (weights.z * select(1.0, -1.0, dot(refR, r2) < 0.0))
+         + d3 * (weights.w * select(1.0, -1.0, dot(refR, r3) < 0.0));
+  let len = max(length(br), 1e-6);
+  return array<vec4f, 2>(br / len, bd / len);
+}
+
+fn dqTransformPos(dq : array<vec4f, 2>, p : vec3f) -> vec3f {
+  let r = dq[0].xyz; let w = dq[0].w;
+  let d = dq[1].xyz; let dw = dq[1].w;
+  let rot = p + 2.0 * cross(r, cross(r, p) + w * p);
+  let tr = 2.0 * (w * d - dw * r + cross(r, d));
+  return rot + tr;
+}
+
+fn dqTransformDir(dq : array<vec4f, 2>, v : vec3f) -> vec3f {
+  let r = dq[0].xyz; let w = dq[0].w;
+  return v + 2.0 * cross(r, cross(r, v) + w * v);
+}
+
 fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights : vec4f, shellH : f32) -> VSOut {
-  let m0 = skinMats[joints.x];
-  let m1 = skinMats[joints.y];
-  let m2 = skinMats[joints.z];
-  let m3 = skinMats[joints.w];
-  let skinM = m0 * weights.x + m1 * weights.y + m2 * weights.z + m3 * weights.w;
+  let dq = blendDQ(joints, weights);
 
   // Soft ribcage breathing expansion (shared identically across base + all fur shells!)
   let breath = sin(F.camPos.w * 2.10) * F.furParams.z;
@@ -237,10 +272,10 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
                 * (1.0 - smoothstep(0.11, 0.19, abs(pos.z)));
   let localP = pos + norm * (breath * 0.0046 * torsoMask);
 
-  let skPos = skinM * vec4f(localP, 1.0);
-  let skNrm = safeNorm((skinM * vec4f(norm, 0.0)).xyz);
+  let skPos = dqTransformPos(dq, localP);
+  let skNrm = safeNorm(dqTransformDir(dq, norm));
 
-  var wp = (F.catWorld * skPos).xyz;
+  var wp = (F.catWorld * vec4f(skPos, 1.0)).xyz;
   let wn = safeNorm((F.catWorld * vec4f(skNrm, 0.0)).xyz);
 
   let uvSafe = clamp(uv, vec2f(0.001), vec2f(0.999));
@@ -300,7 +335,7 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
   if (shellH > 0.001 && furLen > 0.00022) {
     let curve = shellH * shellH;
     let grainR = coatGrainRest(pos, norm);
-    let grainSk = safeNorm((skinM * vec4f(grainR, 0.0)).xyz);
+    let grainSk = safeNorm(dqTransformDir(dq, grainR));
     let grainW = safeNorm((F.catWorld * vec4f(grainSk, 0.0)).xyz);
     let bitanW = safeNorm(cross(wn, grainW));
 
@@ -531,18 +566,18 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   // SEAMLESS dual-eye blinking & sleeping eyelid closure (zero floating plastic bean meshes!)
   let blinkAmt = clamp(F.probeYN.w, 0.0, 1.0);
   var lidCover = 0.0;
-  if (blinkAmt > 0.01 && eyeMask > 0.05) {
-    let sweepLine = 1.06 - blinkAmt * 1.18;
+  if (blinkAmt > 0.01 && eyeGeo > 0.05) {
+    let sweepLine = 1.08 - blinkAmt * 1.24;
     let rawLid = smoothstep(sweepLine - 0.14, sweepLine + 0.10, eyeV);
-    // Softer outer socket feathering eliminates rounded halo ring in strong noon sunlight close-up!
-    lidCover = rawLid * eyeMask * smoothstep(0.08, 0.52, eyeGeo);
+    let fullCloseBoost = smoothstep(0.75, 0.98, blinkAmt);
+    let closeMask = mix(eyeMask, 1.0, fullCloseBoost * smoothstep(0.28, 0.70, eyeGeo));
+    lidCover = rawLid * closeMask * smoothstep(0.08, 0.48, eyeGeo);
     let fg = valueNoise3(in.restPos * 380.0) * 0.14 + 0.93;
     let lidFur = mix(vec3f(0.79, 0.56, 0.34), vec3f(0.89, 0.67, 0.44), eyeV) * fg;
-    // Cute gently curved happy-sleeping eyelash slit tucked near bottom lid!
     let curveY = 0.22 + 0.20 * eyeU * eyeU;
     let ds = (eyeV - curveY) / 0.068;
     let slitMask = exp(-(ds * ds)) * smoothstep(0.45, 0.90, blinkAmt);
-    let closedCol = mix(lidFur, vec3f(0.16, 0.095, 0.060), slitMask * 0.80);
+    let closedCol = mix(lidFur, vec3f(0.16, 0.095, 0.060), slitMask * 0.85);
     albAdj = mix(albAdj, closedCol, lidCover);
   }
 

@@ -132,6 +132,48 @@ function sampleClipChannel(ch, timeSec) {
   ];
 }
 
+function m4ToDualQuat(m, out, off) {
+  // Exact column-major rigid mat4 -> unit dual quaternion (qr, qd) at out[off..off+8]
+  const m00 = m[0], m10 = m[1], m20 = m[2];
+  const m01 = m[4], m11 = m[5], m21 = m[6];
+  const m02 = m[8], m12 = m[9], m22 = m[10];
+  const trace = m00 + m11 + m22;
+  let qx, qy, qz, qw;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1.0) * 2.0;
+    qw = 0.25 * s;
+    qx = (m21 - m12) / s;
+    qy = (m02 - m20) / s;
+    qz = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m00 - m11 - m22)) * 2.0;
+    qw = (m21 - m12) / s;
+    qx = 0.25 * s;
+    qy = (m01 + m10) / s;
+    qz = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m11 - m00 - m22)) * 2.0;
+    qw = (m02 - m20) / s;
+    qx = (m01 + m10) / s;
+    qy = 0.25 * s;
+    qz = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m22 - m00 - m11)) * 2.0;
+    qw = (m10 - m01) / s;
+    qx = (m02 + m20) / s;
+    qy = (m12 + m21) / s;
+    qz = 0.25 * s;
+  }
+  const ql = Math.hypot(qx, qy, qz, qw) || 1.0;
+  qx /= ql; qy /= ql; qz /= ql; qw /= ql;
+  const tx = m[12], ty = m[13], tz = m[14];
+  out[off + 0] = qx; out[off + 1] = qy; out[off + 2] = qz; out[off + 3] = qw;
+  out[off + 4] = 0.5 * ( tx * qw + ty * qz - tz * qy);
+  out[off + 5] = 0.5 * (-tx * qz + ty * qw + tz * qx);
+  out[off + 6] = 0.5 * ( tx * qy - ty * qx + tz * qw);
+  out[off + 7] = 0.5 * (-tx * qx - ty * qy - tz * qz);
+}
+
 export class CatSimV3 {
   constructor(glb, roomMeta = {}, cloudMeta = {}) {
     this.bones = glb.bones || [];
@@ -141,6 +183,7 @@ export class CatSimV3 {
     this.jointCount = Math.max(1, this.bones.length);
     this.worldMats = Array.from({ length: this.jointCount }, () => new Float32Array(16));
     this.skinData = new Float32Array(this.jointCount * 16);
+    this.skinDQ = new Float32Array(this.jointCount * 8);
 
     // Local TRS scratch buffers per bone (supports clean crossfading!)
     this.curT = this.bones.map((b) => [...b.translation]);
@@ -1162,13 +1205,15 @@ export class CatSimV3 {
       if (lidIdxR !== undefined) this.curS[lidIdxR] = [1.0, 1.0, 1.0];
     }
 
-    // 5. Compute hierarchical skin matrices
+    // 5. Compute hierarchical skin matrices & volume-preserving Dual Quaternions (DQS)
     for (let i = 0; i < this.bones.length; i++) {
       const b = this.bones[i];
       const localM = m4FromTRS(this.curT[i], this.curQ[i], this.curS[i]);
       if (b.parent >= 0) m4Mul(this.worldMats[b.parent], localM, this.worldMats[i]);
       else this.worldMats[i].set(localM);
-      m4Mul(this.worldMats[i], this.ibm.subarray(i * 16, i * 16 + 16), this.skinData.subarray(i * 16, i * 16 + 16));
+      const sm = this.skinData.subarray(i * 16, i * 16 + 16);
+      m4Mul(this.worldMats[i], this.ibm.subarray(i * 16, i * 16 + 16), sm);
+      m4ToDualQuat(sm, this.skinDQ, i * 8);
     }
   }
 }

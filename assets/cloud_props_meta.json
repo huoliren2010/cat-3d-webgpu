@@ -18,11 +18,11 @@
   },
   "bowlEatStandPos": [
     -0.862,
-    0.53
+    0.505
   ],
   "bowlDrinkStandPos": [
     -0.698,
-    0.53
+    0.505
   ],
   "scratcherCenter": [
     0.9,
@@ -36,8 +36,8 @@
     "maxZ": 0.78
   },
   "scratchStandPos": [
-    0.54,
-    0.7
+    0.535,
+    0.63
   ],
   "tvCenter": [
     0.0,

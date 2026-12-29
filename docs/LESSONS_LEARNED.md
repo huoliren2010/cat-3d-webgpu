@@ -271,3 +271,12 @@
 - **治本修复**：清零全部 25 处反向 smoothstep 与 pow/atan2/NaN UB，重做物理光照半透明水碗与径向 cos 波纹导数；在 cat_sim_v3.js 实现四障碍盒多航点绕障路由、卡滞重算、右墙可达面回退及到达动态朝向碗心；在 main.js 新增 exitLaserMode()、按道具自身高度射线求交取最近命中、输入框/修饰键隔离及最短弧 cam.yaw；cloud_state.js 升级墙钟 endAt 与严格类型清洗；index.html 修复 50vw 收缩并错开双端抽屉/提示条/电视栏。
 - **回归验证**：Node 25,000 步 fuzz（0 NaN、0 桌/抓板/猫窝碰撞）+ 跨障碍/污损存储/番茄钟单测全过；Tesla T4 Xorg :99 PRIME 9 镜实机 QA 达 59.7 FPS@1280×720、0 控制台/页面/GPU 错误、0.0% 过曝，全部 10 项交互/布局断言均为 true。
 - **禁止反模式**：严禁在 WGSL 中写 edge0 > edge1 的 smoothstep 或对可能为负值调用 pow；严禁在无航点绕障的情况下仅靠边界 clamp 驱动室内点到点寻路；严禁仅置 active=false 而不退出持续监听 pointermove 的工具模式。
+
+### LL-029 | 2026-12-29 | LBS 关节塌陷、12 组程序动作未逐帧全量审核及翻滚/俯身坐标陷阱
+- **影响范围**：cat-3d-webgpu v9.2（build_cat_v9.py / cat_sim_v3.js / renderer_v3.js / cat_v3/shadow_v3/whisker_v3/eyelid_v3.wgsl）
+- **故障现象**：v8.2 上线前仅抽检 9 张 UI 道具图漏审 12 组动作：scratch 前爪悬空 8.6cm 折成短翅，belly 侧滚 -144° 成悬空圆木，sleep 悬空撑肘做俯卧撑且下眼缘漏绿，eat 头高 26.9cm 高于胯部够不到碗，knead 抬爪 8.7cm 像踏步，sit_hips 死卡 -24° 搜索上限变成半蹲，且 LBS 蒙皮导致大角度屈伸塌陷。
+- **根因层**：1) WebGPU 全管线使用 LBS 而非 DQS，且 build_rig 后髋臼过高达 zs*0.98；2) 翻滚 Pose 用 Euler qz@qy@qx 先设负 rx 再滚 -166° 将头戳入地下 10cm 顶起脊背；3) scratch 前伸距离误用休止 fl_y 而非俯身后实时 sh.y 造成腕部反折；4) eat 未弯曲前肘下降肩部，sleep 肘极向 -Z 顶到腕下方导致抬起前臂；5) QA 未将 12 组动作 × 多视角密集帧设成上线硬门禁。
+- **为何漏审**：v8.2 发布流水线跳过了 build_cat_v8.py 的 Cycles 核验且 WebGPU 验收仅截 9 张功能/UI 静态图，未核查全部 12 组动作侧/正/3-4 密集关键帧与骨骼指标。
+- **治本修复**：全管线 4 个蒙皮着色器统一升级为 DQS（skinDQ 32B/骨，精度 1.65e-8，主导骨符号对齐）；重做后髋枢轴与肩肘权重截止；重写 sit/watch_tv（解锁 -56°~-36°）、eat（headZ 0.269->0.132m）、knead（liftΔ 2.4cm）、sleep（平铺前臂白爪+扩盖闭眼下缘）、belly（翻滚后用显式 world_rot((1,0,0),NEG) 抬头抬胸贴背）、scratch（相对 sh.y 贴板抓挠）与 groom（前上方肘极向）；新增 qa_v9_all12_frames.py 强制生成 12×12 多视角图集+肘部微距+过渡+道具贴合图并逐张目视终审。
+- **回归验证**：Tesla T4 Xorg :99 PRIME 实机 60.5 FPS@1280×720、0 控制台/页面/GPU 错误、144 帧多视角+微距+道具图逐张核验完成，Node 25,000 步含 skinDQ 有限性检查 0 NaN / 0 碰撞。
+- **禁止反模式**：严禁仅靠 UI/道具抽检图发布含骨骼动画的 3D 角色；严禁在 160°+ 翻滚姿态中依赖局部/复合欧拉角顺序猜抬头方向；严禁在俯身动作里用休止坐标 fl_y 计算前爪 IK 目标。

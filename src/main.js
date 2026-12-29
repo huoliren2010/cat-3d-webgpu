@@ -97,7 +97,7 @@ async function boot() {
     catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp,
     furStep, shadow, cat, whisker, eyelid, room, particles, post,
   ] = await Promise.all([
-    loadSceneGLB('assets/hero_cat_v8.glb'),
+    loadSceneGLB('assets/hero_cat_v9.glb'),
     loadSceneGLB('assets/room_v3.glb'),
     loadSceneGLB('assets/cloud_props_v8.glb').catch(() => null),
     loadSceneGLB('assets/yarn_ball_v3.glb').catch(() => null),
@@ -614,8 +614,8 @@ async function boot() {
       cam.yaw = cam.tgtYaw = yaw;
       cam.pitch = cam.tgtPitch = pitch;
       cam.dist = cam.tgtDist = dist;
-      camOffY = (sim.action === 'sleep' || sim.action === 'belly') ? 0.18 : (sim.action === 'watch_tv' ? 0.44 : 0.30);
-      camOffZ = (sim.action === 'watch_tv') ? 0.36 : 0.0;
+      camOffY = (sim.action === 'sleep' || sim.action === 'belly') ? 0.16 : (sim.action === 'watch_tv' ? 0.36 : 0.28);
+      camOffZ = (sim.action === 'watch_tv') ? 0.28 : 0.0;
     },
     setAction(act, instant = true) { sim.setAction(act, instant); syncUI(); },
     clearTarget() { sim.targetPos = null; sim.speed = 0; },
@@ -721,8 +721,8 @@ async function boot() {
     cam.yaw += angleWrap(cam.tgtYaw - cam.yaw) * Math.min(1, dt * 8);
     cam.pitch += (cam.tgtPitch - cam.pitch) * Math.min(1, dt * 8);
     cam.dist += (cam.tgtDist - cam.dist) * Math.min(1, dt * 8);
-    const wantOffY = (sim.action === 'sleep' || sim.action === 'belly') ? 0.18 : (sim.action === 'watch_tv' ? 0.44 : 0.30);
-    const wantOffZ = (sim.action === 'watch_tv') ? 0.36 : 0.0;
+    const wantOffY = (sim.action === 'sleep' || sim.action === 'belly') ? 0.16 : (sim.action === 'watch_tv' ? 0.36 : 0.28);
+    const wantOffZ = (sim.action === 'watch_tv') ? 0.28 : 0.0;
     const camSmooth = 1 - Math.exp(-dt * 5.0);
     camOffY += (wantOffY - camOffY) * camSmooth;
     camOffZ += (wantOffZ - camOffZ) * camSmooth;
