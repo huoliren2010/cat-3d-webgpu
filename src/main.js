@@ -1,9 +1,9 @@
 // Main Entry v8.0 — 橘宝 · 云养猫治愈客厅 (Native WebGPU True-3D Free-Motion Experience)
-import { loadSceneGLB } from './loader/scene_glb_loader.js?v=10';
-import { CatSimV3 } from './sim/cat_sim_v3.js?v=10';
-import { CatAudio } from './sim/audio_synth.js?v=10';
-import { CloudCatState } from './sim/cloud_state.js?v=10';
-import { CatRendererV3 } from './gpu/renderer_v3.js?v=10';
+import { loadSceneGLB } from './loader/scene_glb_loader.js?v=11';
+import { CatSimV3 } from './sim/cat_sim_v3.js?v=11';
+import { CatAudio } from './sim/audio_synth.js?v=11';
+import { CloudCatState } from './sim/cloud_state.js?v=11';
+import { CatRendererV3 } from './gpu/renderer_v3.js?v=11';
 
 async function fetchText(url) {
   const r = await fetch(url);
@@ -50,8 +50,8 @@ function approxCatHit(ray, sim) {
   const bz = loZ + ldZ * t;
   const ly = hy - sim.pos[1];
   // Exact 1:1 cylindrical UV matching cat_v3.wgsl catRestCylUV(restPos)!
-  const u = Math.max(0.02, Math.min(0.98, (bz + 0.34) / 0.68));
-  const ang = Math.atan2(bx, -(ly - 0.22));
+  const u = Math.max(0.02, Math.min(0.98, (bz + 0.28) / 0.56));
+  const ang = Math.atan2(bx, -(ly - 0.20));
   let v = (ang + Math.PI) / (Math.PI * 2);
   v = v - Math.floor(v);
   return { pos: [hx, hy, hz], u, v, localPos: [bx, ly, bz] };
@@ -97,25 +97,25 @@ async function boot() {
     catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp,
     furStep, shadow, cat, whisker, eyelid, room, particles, post,
   ] = await Promise.all([
-    loadSceneGLB('assets/hero_cat_v10.glb?v=10'),
+    loadSceneGLB('assets/hero_cat_v11.glb?v=11'),
     loadSceneGLB('assets/room_v3.glb'),
     loadSceneGLB('assets/cloud_props_v8.glb').catch(() => null),
     loadSceneGLB('assets/yarn_ball_v3.glb').catch(() => null),
     loadSceneGLB('assets/treat_v8.glb').catch(() => null),
     fetchJsonOpt('assets/room_probes.json'),
     fetchJsonOpt('assets/cloud_props_meta.json'),
-    fetchBitmapOpt('assets/hero_cat_v10_albedo.jpg?v=10'),
-    fetchBitmapOpt('assets/hero_cat_v10_mr.png?v=10'),
+    fetchBitmapOpt('assets/hero_cat_v11_albedo.jpg?v=11'),
+    fetchBitmapOpt('assets/hero_cat_v11_mr.png?v=11'),
     fetchBitmapOpt('assets/room_env_day.png'),
     fetchBitmapOpt('assets/room_env_night.png'),
-    fetchText('src/shaders/fur_step_v3.wgsl?v=10'),
-    fetchText('src/shaders/shadow_v3.wgsl?v=10'),
-    fetchText('src/shaders/cat_v3.wgsl?v=10'),
-    fetchText('src/shaders/whisker_v3.wgsl?v=10'),
-    fetchText('src/shaders/eyelid_v3.wgsl?v=10'),
-    fetchText('src/shaders/room_v3.wgsl?v=10'),
-    fetchText('src/shaders/particles_v3.wgsl?v=10'),
-    fetchText('src/shaders/post_v3.wgsl?v=10'),
+    fetchText('src/shaders/fur_step_v3.wgsl?v=11'),
+    fetchText('src/shaders/shadow_v3.wgsl?v=11'),
+    fetchText('src/shaders/cat_v3.wgsl?v=11'),
+    fetchText('src/shaders/whisker_v3.wgsl?v=11'),
+    fetchText('src/shaders/eyelid_v3.wgsl?v=11'),
+    fetchText('src/shaders/room_v3.wgsl?v=11'),
+    fetchText('src/shaders/particles_v3.wgsl?v=11'),
+    fetchText('src/shaders/post_v3.wgsl?v=11'),
   ]);
 
   const renderer = new CatRendererV3(
@@ -563,7 +563,7 @@ async function boot() {
   const purrDot = document.getElementById('purrDot');
   const hintBar = document.getElementById('hintBar');
   const labels = {
-    idle: '放松发呆', walk: '散步溜达', sit: '乖巧坐姿', stretch: '伸懒腰', cute: '举爪卖萌',
+    idle: '放松发呆', walk: '散步溜达', sit: '乖巧坐姿', stretch: '伸懒腰',
     belly: '翻肚皮求挠', groom: '舔爪洗脸', knead: '幸福踩奶', sleep: '呼噜熟睡', pounce: '追击猎物',
     eat: '香香干饭', drink: '咕嘟喝水', scratch: '抓板磨爪', watch_tv: '陪看电视',
   };
@@ -617,7 +617,25 @@ async function boot() {
       camOffY = (sim.action === 'sleep' || sim.action === 'belly') ? 0.16 : (sim.action === 'watch_tv' ? 0.36 : 0.28);
       camOffZ = (sim.action === 'watch_tv') ? 0.28 : 0.0;
     },
-    setAction(act, instant = true) { sim.setAction(act, instant); syncUI(); },
+    setAutoMode(on) {
+      sim.autoMode = !!on;
+      if (!on) {
+        sim.targetPos = null;
+        sim.waypoints = [];
+        sim.speed = 0;
+        sim.userGoalLock = false;
+        sim.laser.active = false;
+      }
+    },
+    setAction(act, instant = true) {
+      sim.setAction(act, instant);
+      if (!sim.autoMode && act === 'walk') {
+        sim.targetPos = null;
+        sim.waypoints = [];
+        sim.speed = 0;
+      }
+      syncUI();
+    },
     clearTarget() { sim.targetPos = null; sim.speed = 0; },
     setClipTime(sec) {
       const c = sim.clips[sim.clipName];
@@ -634,7 +652,15 @@ async function boot() {
       renderer.goldenMix = renderer.targetGolden;
     },
     setNight(on) { this.setMood(on ? 2 : 0); },
-    resetPosePos() { sim.pos = [0.05, sim.rugTopY, 0.14]; sim.yaw = 0.36; sim.speed = 0; sim.targetPos = null; },
+    resetPosePos() { sim.pos = [0.05, sim.rugTopY, 0.14]; sim.yaw = 0.36; sim.postArriveYaw = null; sim.speed = 0; sim.targetPos = null; },
+    setPose(x = 0.0, z = 0.0, yaw = 0.0) {
+      sim.pos = [x, sim.getFloorY(x, z), z];
+      sim.yaw = Number.isFinite(yaw) ? yaw : 0.0;
+      sim.postArriveYaw = null;
+      sim.speed = 0;
+      sim.targetPos = null;
+      sim.waypoints = [];
+    },
     setPetting(on) { sim.petting = on ? 1.0 : 0.0; sim.greetingHearts = on ? 1.0 : 0.0; },
     setLaser(x, z, on = true) {
       sim.tool = 'laser';
@@ -670,6 +696,8 @@ async function boot() {
       return {
         action: sim.action,
         clipName: sim.clipName,
+        clipTime: +sim.clipTime.toFixed(3),
+        autoMode: sim.autoMode,
         clipsLoaded: Object.keys(catGlb.clips || {}),
         pos: sim.pos.map((v) => +v.toFixed(3)),
         yaw: +sim.yaw.toFixed(3),

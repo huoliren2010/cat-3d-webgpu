@@ -1,0 +1,432 @@
+{
+  "version": "11.0",
+  "breed": "Domestic Shorthair Orange Tabby (\u80d6\u6a58 / \u4e2d\u534e\u7530\u56ed\u6a58\u732b)",
+  "glb": "hero_cat_v11.glb",
+  "textures": {
+    "albedo": "hero_cat_v11_albedo.jpg",
+    "mr": "hero_cat_v11_mr.png"
+  },
+  "mesh_stats": {
+    "tris": 35000,
+    "verts": 17548,
+    "bones": 35,
+    "whisker_count": 12
+  },
+  "clips": {
+    "idle": {
+      "duration": 6.0,
+      "fps": 24,
+      "frames": 144
+    },
+    "walk": {
+      "duration": 4.7917,
+      "fps": 24,
+      "frames": 115
+    },
+    "trot": {
+      "duration": 0.75,
+      "fps": 24,
+      "frames": 18
+    },
+    "sit": {
+      "duration": 5.5,
+      "fps": 24,
+      "frames": 132
+    },
+    "watch_tv": {
+      "duration": 4.5,
+      "fps": 24,
+      "frames": 108
+    },
+    "stretch": {
+      "duration": 3.4167,
+      "fps": 24,
+      "frames": 82
+    },
+    "knead": {
+      "duration": 2.7917,
+      "fps": 24,
+      "frames": 67
+    },
+    "belly": {
+      "duration": 4.2083,
+      "fps": 24,
+      "frames": 101
+    },
+    "groom": {
+      "duration": 3.2083,
+      "fps": 24,
+      "frames": 77
+    },
+    "sleep": {
+      "duration": 5.0,
+      "fps": 24,
+      "frames": 120
+    },
+    "eat": {
+      "duration": 2.7917,
+      "fps": 24,
+      "frames": 67
+    },
+    "scratch": {
+      "duration": 2.5833,
+      "fps": 24,
+      "frames": 62
+    }
+  },
+  "bones": [
+    {
+      "name": "Root",
+      "parent": null
+    },
+    {
+      "name": "Hips",
+      "parent": "Root"
+    },
+    {
+      "name": "Spine1",
+      "parent": "Hips"
+    },
+    {
+      "name": "Spine2",
+      "parent": "Spine1"
+    },
+    {
+      "name": "Spine3",
+      "parent": "Spine2"
+    },
+    {
+      "name": "Chest",
+      "parent": "Spine3"
+    },
+    {
+      "name": "Neck1",
+      "parent": "Chest"
+    },
+    {
+      "name": "Neck2",
+      "parent": "Neck1"
+    },
+    {
+      "name": "Head",
+      "parent": "Neck2"
+    },
+    {
+      "name": "Ear_L",
+      "parent": "Head"
+    },
+    {
+      "name": "Ear_R",
+      "parent": "Head"
+    },
+    {
+      "name": "Scapula_L",
+      "parent": "Chest"
+    },
+    {
+      "name": "FrontUpper_L",
+      "parent": "Scapula_L"
+    },
+    {
+      "name": "FrontLower_L",
+      "parent": "FrontUpper_L"
+    },
+    {
+      "name": "FrontPaw_L",
+      "parent": "FrontLower_L"
+    },
+    {
+      "name": "FrontToe_L",
+      "parent": "FrontPaw_L"
+    },
+    {
+      "name": "Scapula_R",
+      "parent": "Chest"
+    },
+    {
+      "name": "FrontUpper_R",
+      "parent": "Scapula_R"
+    },
+    {
+      "name": "FrontLower_R",
+      "parent": "FrontUpper_R"
+    },
+    {
+      "name": "FrontPaw_R",
+      "parent": "FrontLower_R"
+    },
+    {
+      "name": "FrontToe_R",
+      "parent": "FrontPaw_R"
+    },
+    {
+      "name": "RearUpper_L",
+      "parent": "Hips"
+    },
+    {
+      "name": "RearLower_L",
+      "parent": "RearUpper_L"
+    },
+    {
+      "name": "RearHock_L",
+      "parent": "RearLower_L"
+    },
+    {
+      "name": "RearPaw_L",
+      "parent": "RearHock_L"
+    },
+    {
+      "name": "RearUpper_R",
+      "parent": "Hips"
+    },
+    {
+      "name": "RearLower_R",
+      "parent": "RearUpper_R"
+    },
+    {
+      "name": "RearHock_R",
+      "parent": "RearLower_R"
+    },
+    {
+      "name": "RearPaw_R",
+      "parent": "RearHock_R"
+    },
+    {
+      "name": "Tail_1",
+      "parent": "Hips"
+    },
+    {
+      "name": "Tail_2",
+      "parent": "Tail_1"
+    },
+    {
+      "name": "Tail_3",
+      "parent": "Tail_2"
+    },
+    {
+      "name": "Tail_4",
+      "parent": "Tail_3"
+    },
+    {
+      "name": "Tail_5",
+      "parent": "Tail_4"
+    },
+    {
+      "name": "Tail_6",
+      "parent": "Tail_5"
+    }
+  ],
+  "landmarks_gltf": {
+    "eye_center_L": [
+      0.0258,
+      0.34014,
+      0.24358
+    ],
+    "eye_center_R": [
+      -0.02104,
+      0.33911,
+      0.24285
+    ],
+    "eye_normal_L": [
+      0.24111,
+      -0.06013,
+      0.96863
+    ],
+    "eye_normal_R": [
+      -0.21173,
+      0.00982,
+      0.97728
+    ],
+    "eye_radius": 0.0135,
+    "eye_y_min": 0.33181,
+    "eye_y_max": 0.34638,
+    "nose": [
+      0.00064,
+      0.31339,
+      0.2635
+    ],
+    "head_center": [
+      0.0,
+      0.36106,
+      0.21059
+    ],
+    "tail_tip": [
+      0.00816,
+      0.47231,
+      -0.15853
+    ],
+    "bbox_min": [
+      -0.08354,
+      2e-05,
+      -0.23245
+    ],
+    "bbox_max": [
+      0.08519,
+      0.48008,
+      0.26488
+    ],
+    "height": 0.48008
+  },
+  "solved_params": {
+    "sit_hips": -45.0,
+    "stretch_front": -90.0
+  },
+  "per_frame_audit": {
+    "idle": {
+      "frames": 145,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 2.171,
+      "worst_max_edge_ratio": 3.593,
+      "bad_long_edges_sum": 1135,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": -0.09,
+      "head_yaw_range_deg": [
+        -24.1,
+        24.1
+      ]
+    },
+    "walk": {
+      "frames": 116,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 3.505,
+      "worst_max_edge_ratio": 9.557,
+      "bad_long_edges_sum": 3754,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 0.17,
+      "head_yaw_range_deg": [
+        -19.85,
+        19.89
+      ]
+    },
+    "trot": {
+      "frames": 19,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 3.528,
+      "worst_max_edge_ratio": 10.313,
+      "bad_long_edges_sum": 884,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": -0.0,
+      "head_yaw_range_deg": [
+        -0.0,
+        0.0
+      ]
+    },
+    "sit": {
+      "frames": 133,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 3.417,
+      "worst_max_edge_ratio": 5.618,
+      "bad_long_edges_sum": 12244,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 0.12,
+      "head_yaw_range_deg": [
+        -25.88,
+        26.21
+      ]
+    },
+    "watch_tv": {
+      "frames": 109,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 3.329,
+      "worst_max_edge_ratio": 5.636,
+      "bad_long_edges_sum": 9200,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 0.65,
+      "head_yaw_range_deg": [
+        -15.95,
+        15.95
+      ]
+    },
+    "stretch": {
+      "frames": 83,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 4.985,
+      "worst_max_edge_ratio": 13.62,
+      "bad_long_edges_sum": 17429,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 0.0,
+      "head_yaw_range_deg": [
+        -10.7,
+        10.73
+      ]
+    },
+    "knead": {
+      "frames": 68,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 3.015,
+      "worst_max_edge_ratio": 6.36,
+      "bad_long_edges_sum": 3973,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": -0.52,
+      "head_yaw_range_deg": [
+        -10.81,
+        10.8
+      ]
+    },
+    "belly": {
+      "frames": 102,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 4.789,
+      "worst_max_edge_ratio": 10.71,
+      "bad_long_edges_sum": 31871,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": -22.69,
+      "head_yaw_range_deg": [
+        -48.12,
+        -9.58
+      ]
+    },
+    "groom": {
+      "frames": 78,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 4.113,
+      "worst_max_edge_ratio": 10.055,
+      "bad_long_edges_sum": 11055,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 0.0,
+      "head_yaw_range_deg": [
+        -16.03,
+        18.97
+      ]
+    },
+    "sleep": {
+      "frames": 121,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 4.521,
+      "worst_max_edge_ratio": 10.009,
+      "bad_long_edges_sum": 25757,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 84.0,
+      "head_yaw_range_deg": [
+        82.4,
+        85.6
+      ]
+    },
+    "eat": {
+      "frames": 68,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 4.347,
+      "worst_max_edge_ratio": 7.703,
+      "bad_long_edges_sum": 6514,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": 0.0,
+      "head_yaw_range_deg": [
+        -4.11,
+        4.71
+      ]
+    },
+    "scratch": {
+      "frames": 63,
+      "worst_min_z_err_m": 0.0,
+      "worst_p999_edge_ratio": 3.253,
+      "worst_max_edge_ratio": 8.607,
+      "bad_long_edges_sum": 3572,
+      "loop_seam_deg": 0.0,
+      "head_yaw_f0_deg": -0.0,
+      "head_yaw_range_deg": [
+        -4.49,
+        4.49
+      ]
+    }
+  }
+}

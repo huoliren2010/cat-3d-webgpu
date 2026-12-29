@@ -83,9 +83,8 @@ function m4Mul(a, b, out) {
 }
 
 function angleWrap(a) {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
+  if (!Number.isFinite(a)) return 0;
+  return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
 function sampleClipChannel(ch, timeSec) {
@@ -210,7 +209,8 @@ export class CatSimV3 {
     this.bowlDrinkStand = cloudMeta.bowlDrinkStandPos || [-0.698, 0.57];
     this.scratcher = cloudMeta.scratcherCenter || [0.90, this.rugTopY + 0.06, 0.62];
     this.scratcherBox = cloudMeta.scratcherBox || { minX: 0.65, maxX: 1.15, minZ: 0.46, maxZ: 0.78 };
-    this.scratchStand = cloudMeta.scratchStandPos || [0.54, 0.70];
+    // Position cat centered in front of the corrugated pad so both extended front paws rake directly ON the cardboard!
+    this.scratchStand = [this.scratcherBox.minX - 0.135, this.scratcher[2]];
     this.tvCenter = cloudMeta.tvCenter || [0.0, 0.87, 2.921];
     this.tvConsoleBox = cloudMeta.tvConsoleBox || { minX: -0.82, maxX: 0.82, minZ: 2.67, maxZ: 3.11 };
     this.tvWatchStand = cloudMeta.tvWatchStandPos || [0.02, 1.04];
@@ -281,11 +281,13 @@ export class CatSimV3 {
     }
     this.restWorldQInv = this.restWorldQ.map((q) => qConj(q));
     this.boneAlias = {
-      Chest: this.boneIdx.Chest !== undefined ? 'Chest' : (this.boneIdx.chest !== undefined ? 'chest' : null),
-      Neck: this.boneIdx.Neck !== undefined ? 'Neck' : (this.boneIdx.neck2 !== undefined ? 'neck2' : null),
-      Head: this.boneIdx.Head !== undefined ? 'Head' : (this.boneIdx.head !== undefined ? 'head' : null),
-      Ear_L: this.boneIdx.Ear_L !== undefined ? 'Ear_L' : (this.boneIdx['ear.L_01'] !== undefined ? 'ear.L_01' : null),
-      Ear_R: this.boneIdx.Ear_R !== undefined ? 'Ear_R' : (this.boneIdx['ear.R_01'] !== undefined ? 'ear.R_01' : null),
+      Chest: 'Chest',
+      Neck1: this.boneIdx.Neck1 !== undefined ? 'Neck1' : null,
+      Neck2: this.boneIdx.Neck2 !== undefined ? 'Neck2' : null,
+      Neck: this.boneIdx.Neck !== undefined ? 'Neck' : null,
+      Head: 'Head',
+      Ear_L: 'Ear_L',
+      Ear_R: 'Ear_R',
     };
     this.meowCooldown = 0.0;
     this.greetingHearts = 0.0;
@@ -311,7 +313,6 @@ export class CatSimV3 {
     if (name === 'scratch') return this.clips.scratch ? 'scratch' : (this.clips.knead ? 'knead' : 'idle');
     if (name === 'eat') return this.clips.eat ? 'eat' : (this.clips.idle ? 'idle' : Object.keys(this.clips)[0]);
     if (name === 'pounce') return this.clips.trot ? 'trot' : (this.clips.walk ? 'walk' : Object.keys(this.clips)[0]);
-    if (name === 'cute') return this.clips.cute ? 'cute' : 'sit';
     if (name === 'knead') return this.clips.knead ? 'knead' : (this.clips.sit ? 'sit' : 'idle');
     const keys = Object.keys(this.clips);
     return keys[0] || '';
@@ -350,7 +351,7 @@ export class CatSimV3 {
         this._evaluateRig(this.clips[this.clipName], 1.0);
       }
     }
-    if (name === 'walk' && !this.targetPos) {
+    if (name === 'walk' && !this.targetPos && this.autoMode) {
       const ang = Math.random() * Math.PI * 2;
       const rad = 0.36 + Math.random() * 0.44;
       this.targetPos = [Math.cos(ang) * rad, Math.sin(ang) * rad * 0.65 + 0.14];
@@ -550,15 +551,20 @@ export class CatSimV3 {
   }
 
   _clampCatWalk(x, z) {
-    let cx = Math.max(-1.16, Math.min(1.02, x));
-    let cz = Math.max(-0.86, Math.min(1.08, z)); // Allow strolling forward onto front rug edge to watch TV!
+    const fx = Number.isFinite(x) ? x : (Number.isFinite(this.pos?.[0]) ? this.pos[0] : 0.05);
+    const fz = Number.isFinite(z) ? z : (Number.isFinite(this.pos?.[2]) ? this.pos[2] : 0.14);
+    let cx = Math.max(-1.16, Math.min(1.02, fx));
+    let cz = Math.max(-0.86, Math.min(1.08, fz)); // Allow strolling forward onto front rug edge to watch TV!
+    const txIn = cx, tzIn = cz;
     const [tx, tz] = this._pushOutBox(this.tableBox, cx, cz, 0.19);
     cx = tx; cz = tz;
-    if (cx > 1.02) {
-      const dFront = Math.abs(cz - (this.tableBox.maxZ + 0.19));
-      const dLeft = Math.abs(cx - (this.tableBox.minX - 0.19));
-      if (dLeft <= dFront) cx = this.tableBox.minX - 0.19;
-      else { cx = Math.min(1.02, x); cz = Math.min(1.08, this.tableBox.maxZ + 0.19); }
+    if (cx > 1.02 || cz < -0.86) {
+      const leftX = this.tableBox.minX - 0.19;
+      const frontZ = this.tableBox.maxZ + 0.19;
+      const dLeft = Math.abs(txIn - leftX);
+      const dFront = Math.abs(tzIn - frontZ);
+      if (dLeft <= dFront) { cx = leftX; cz = tzIn; }
+      else { cx = Math.min(1.02, txIn); cz = Math.min(1.08, frontZ); }
     }
     // Keep cat clear of ceramic bowls & cardboard scratcher base (stand right beside them cleanly!)
     [cx, cz] = this._pushOutBox(this.bowlMatBox, cx, cz, 0.10);
@@ -605,7 +611,7 @@ export class CatSimV3 {
     this.waypoints = wps;
     this.targetPos = wps[0];
     this.finishAction = finishAction;
-    this.finishYaw = finishYaw;
+    this.finishYaw = Number.isFinite(finishYaw) ? finishYaw : null;
     this.postArriveYaw = null;
     this.laser.active = false;
     this.userGoalLock = true;
@@ -668,8 +674,10 @@ export class CatSimV3 {
   }
 
   tossYarn(vx, vz) {
-    this.yarn.vel[0] = Math.max(-2.6, Math.min(2.6, vx));
-    this.yarn.vel[2] = Math.max(-2.6, Math.min(2.6, vz));
+    const fvx = Number.isFinite(vx) ? vx : 0;
+    const fvz = Number.isFinite(vz) ? vz : 0;
+    this.yarn.vel[0] = Math.max(-2.6, Math.min(2.6, fvx));
+    this.yarn.vel[2] = Math.max(-2.6, Math.min(2.6, fvz));
     this.yarn.vel[1] = 0.68;
     this.yarnBatCooldown = 0.35;
     this.yarnBatsLeft = 2; // playfully bat up to twice, then let the ball settle naturally!
@@ -915,21 +923,26 @@ export class CatSimV3 {
           this.waypoints = [];
           this.setAction(nextAct);
           if (wasTreat && nextAct === 'eat') this.eatingTreat = true;
-          this.postArriveYaw = (nextYaw !== null && nextYaw !== undefined) ? nextYaw : null;
+          this.postArriveYaw = Number.isFinite(nextYaw) ? nextYaw : null;
           this.userGoalLock = (nextAct !== 'sit' && nextAct !== 'idle');
         } else {
           wantSpeed = 0.0;
         }
       }
     } else if (this.postArriveYaw !== null) {
-      const dy = angleWrap(this.postArriveYaw - this.yaw);
-      if (Math.abs(dy) < 0.025) {
-        this.yaw = this.postArriveYaw;
+      if (!Number.isFinite(this.postArriveYaw)) {
         this.postArriveYaw = null;
       } else {
-        this.yaw += dy * Math.min(1.0, cdt * 5.2);
+        const dy = angleWrap(this.postArriveYaw - this.yaw);
+        if (Math.abs(dy) < 0.025) {
+          this.yaw = this.postArriveYaw;
+          this.postArriveYaw = null;
+        } else {
+          this.yaw += dy * Math.min(1.0, cdt * 5.2);
+        }
       }
     }
+    if (!Number.isFinite(this.yaw)) this.yaw = 0;
 
     this.speed += (wantSpeed - this.speed) * Math.min(1.0, cdt * 7.5);
     if (this.speed > 0.015) {
@@ -1203,12 +1216,25 @@ export class CatSimV3 {
       if (nextQ.every(Number.isFinite)) this.curQ[idx] = nextQ;
     };
 
-    const curledPose = (this.action === 'belly');
-    if (!curledPose && (this.action === 'idle' || this.action === 'sit' || this.action === 'walk' || this.action === 'pounce' || this.action === 'knead')) {
-      applyCatSpaceDelta('Chest', this.headYaw * 0.12, this.headPitch * 0.08, 0, false);
+    const curledPose = (this.action === 'belly' || this.action === 'sleep');
+    const allowChestTurn = !curledPose && (
+      this.action === 'idle' || this.action === 'sit' || this.action === 'walk' ||
+      this.action === 'pounce' || this.action === 'knead' || this.action === 'watch_tv'
+    );
+    if (this.boneAlias.Neck1 && this.boneAlias.Neck2) {
+      if (allowChestTurn) {
+        applyCatSpaceDelta('Chest', this.headYaw * 0.10, this.headPitch * 0.08, 0, false);
+      }
+      applyCatSpaceDelta('Neck1', this.headYaw * 0.24, this.headPitch * 0.22, this.headRoll * 0.16, curledPose);
+      applyCatSpaceDelta('Neck2', this.headYaw * 0.28, this.headPitch * 0.26, this.headRoll * 0.24, curledPose);
+      applyCatSpaceDelta('Head', this.headYaw * 0.38, this.headPitch * 0.44, this.headRoll * 0.60, curledPose);
+    } else {
+      if (allowChestTurn) {
+        applyCatSpaceDelta('Chest', this.headYaw * 0.12, this.headPitch * 0.08, 0, false);
+      }
+      applyCatSpaceDelta('Neck', this.headYaw * 0.34, this.headPitch * 0.32, this.headRoll * 0.24, curledPose);
+      applyCatSpaceDelta('Head', this.headYaw * 0.54, this.headPitch * 0.60, this.headRoll * 0.76, curledPose);
     }
-    applyCatSpaceDelta('Neck', this.headYaw * 0.34, this.headPitch * 0.32, this.headRoll * 0.24, curledPose);
-    applyCatSpaceDelta('Head', this.headYaw * 0.54, this.headPitch * 0.60, this.headRoll * 0.76, curledPose);
 
     // Ears swivel subtly toward the active gaze side + spontaneous ear twitches!
     const earLeadL = Math.max(0, this.headYaw) * 0.28 + this.earTwitchL * 0.26;

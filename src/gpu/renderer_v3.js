@@ -542,7 +542,7 @@ export class CatRendererV3 {
     const maxDim = (this.device.limits && this.device.limits.maxTextureDimension2D) || 8192;
     const nw = Math.min(maxDim, Math.max(2, Math.floor(w * dpr)));
     const nh = Math.min(maxDim, Math.max(2, Math.floor(h * dpr)));
-    this.shellCount = w < 760 ? 18 : 26; // Silky soft rim/touch fur shells layered smoothly over sculpted 3D Maine Coon tufts!
+    this.shellCount = w < 760 ? 32 : 48; // Plush 48-layer desktop / 32-layer mobile volumetric fur shells for domestic shorthair Orange Tabby!
     if (this.hdrTex && nw === this.width && nh === this.height) return;
     this.width = nw;
     this.height = nh;
@@ -683,7 +683,7 @@ export class CatRendererV3 {
     cf[56]=this.lampPosWorld[0]; cf[57]=this.lampPosWorld[1]; cf[58]=this.lampPosWorld[2]; cf[59]=lampPower;
     cf[60]=sim.touch.pos[0]; cf[61]=sim.touch.pos[1]; cf[62]=sim.touch.pos[2]; cf[63]=sim.touch.strength;
     cf[64]=sim.touch.dir[0]; cf[65]=sim.touch.dir[1]; cf[66]=sim.touch.dir[2]; cf[67]=sim.tool === 'comb' ? 1.0 : 0.0;
-    cf[68]=this.shellCount; cf[69]=0.0046; cf[70]=0.48 + sim.purr * 0.52; cf[71]=sim.pupilDilation;
+    cf[68]=this.shellCount; cf[69]=0.0108; cf[70]=0.48 + sim.purr * 0.52; cf[71]=sim.pupilDilation;
     cf[72]=pXP[0]; cf[73]=pXP[1]; cf[74]=pXP[2]; cf[75]=gd;
     cf[76]=pXN[0]; cf[77]=pXN[1]; cf[78]=pXN[2]; cf[79]=tvR * 0.55;
     cf[80]=pYP[0]; cf[81]=pYP[1]; cf[82]=pYP[2]; cf[83]=tvG * 0.55;
