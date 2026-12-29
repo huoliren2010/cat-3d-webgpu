@@ -154,6 +154,11 @@ export class CatSimV3 {
     this.rugTopY = typeof roomMeta.rugTopY === 'number' ? roomMeta.rugTopY : 0.012;
     this.rugBounds = roomMeta.rugBounds || { minX: -1.475, maxX: 1.475, minZ: -1.225, maxZ: 1.125 };
     this.catBed = roomMeta.catBedCenter || [-0.98, 0.064, -0.72]; // glTF Y-up
+    this.catBedOuterR = typeof roomMeta.catBedOuterRadius === 'number' ? roomMeta.catBedOuterRadius : 0.30;
+    const tb = roomMeta.coffeeTableBounds;
+    this.tableBox = (tb && tb.min && tb.max)
+      ? { minX: tb.min[0], maxX: tb.max[0], minZ: tb.min[2], maxZ: tb.max[2] }
+      : { minX: 0.745, maxX: 1.424, minZ: -0.920, maxZ: 0.0 };
 
     // World locomotion state (cat rests squarely ON top of the 1.2cm wool rug!)
     this.pos = [0.05, this.rugTopY, 0.14];
@@ -314,10 +319,38 @@ export class CatSimV3 {
     else if (this.gazeMode === 'right' || this.gazeMode === 'yarn') this.earTwitchR = Math.max(this.earTwitchR, 0.75);
   }
 
+  _pushOutTable(x, z, pad) {
+    const t = this.tableBox;
+    const mnX = t.minX - pad, mxX = t.maxX + pad;
+    const mnZ = t.minZ - pad, mxZ = t.maxZ + pad;
+    if (x > mnX && x < mxX && z > mnZ && z < mxZ) {
+      const dL = x - mnX, dR = mxX - x, dB = z - mnZ, dF = mxZ - z;
+      const m = Math.min(dL, dR, dB, dF);
+      if (m === dL) return [mnX, z, -1, 0];
+      if (m === dF) return [x, mxZ, 0, 1];
+      if (m === dB) return [x, mnZ, 0, -1];
+      return [mxX, z, 1, 0];
+    }
+    return [x, z, 0, 0];
+  }
+
+  _clampCatWalk(x, z) {
+    let cx = Math.max(-1.16, Math.min(1.02, x));
+    let cz = Math.max(-0.86, Math.min(0.86, z));
+    const [tx, tz] = this._pushOutTable(cx, cz, 0.19);
+    // Keep pushed position inside room bounds (if pushed past maxX=1.02, snap to front/left edge!)
+    if (tx > 1.02) {
+      const dFront = Math.abs(cz - (this.tableBox.maxZ + 0.19));
+      const dLeft = Math.abs(cx - (this.tableBox.minX - 0.19));
+      if (dLeft <= dFront) return [this.tableBox.minX - 0.19, cz];
+      return [Math.min(1.02, cx), Math.min(0.86, this.tableBox.maxZ + 0.19)];
+    }
+    return [Math.max(-1.16, Math.min(1.02, tx)), Math.max(-0.86, Math.min(0.86, tz))];
+  }
+
   // Turn head FIRST toward destination before steering body forward!
   walkTo(x, z, finishAction = 'sit') {
-    const cx = Math.max(-1.12, Math.min(1.08, x));
-    const cz = Math.max(-0.82, Math.min(0.84, z));
+    const [cx, cz] = this._clampCatWalk(x, z);
     this.targetPos = [cx, cz];
     this.finishAction = finishAction;
     this.gazeMode = 'custom';
@@ -441,14 +474,32 @@ export class CatSimV3 {
     if (y.pos[0] >  1.05) { y.pos[0] =  1.05; y.vel[0] = -Math.abs(y.vel[0]) * 0.65; }
     if (y.pos[2] < -0.92) { y.pos[2] = -0.92; y.vel[2] = Math.abs(y.vel[2]) * 0.65; }
     if (y.pos[2] >  0.96) { y.pos[2] =  0.96; y.vel[2] = -Math.abs(y.vel[2]) * 0.65; }
+    // Bounce yarn cleanly off coffee table legs/perimeter & cat bed bolster rim!
+    const [ytx, ytz, ynx, ynz] = this._pushOutTable(y.pos[0], y.pos[2], y.radius + 0.03);
+    if (ynx !== 0 || ynz !== 0) {
+      y.pos[0] = ytx; y.pos[2] = ytz;
+      if (ynx !== 0 && y.vel[0] * ynx < 0) y.vel[0] = -y.vel[0] * 0.60;
+      if (ynz !== 0 && y.vel[2] * ynz < 0) y.vel[2] = -y.vel[2] * 0.60;
+      if (audio && Math.hypot(y.vel[0], y.vel[2]) > 0.18) audio.yarnBounce(0.45);
+    }
+    const dbx = y.pos[0] - this.catBed[0], dbz = y.pos[2] - this.catBed[2];
+    const dbl = Math.hypot(dbx, dbz);
+    const bedBlockR = this.catBedOuterR + y.radius * 0.7;
+    if (dbl > 1e-4 && dbl < bedBlockR && y.pos[1] < this.rugTopY + 0.16) {
+      const rx = dbx / dbl, rz = dbz / dbl;
+      y.pos[0] = this.catBed[0] + rx * bedBlockR;
+      y.pos[2] = this.catBed[2] + rz * bedBlockR;
+      const vn = y.vel[0] * rx + y.vel[2] * rz;
+      if (vn < 0) { y.vel[0] -= 1.55 * vn * rx; y.vel[2] -= 1.55 * vn * rz; }
+    }
 
     // Chase laser dot or moving yarn ball automatically
     const yarnSpeed = Math.hypot(y.vel[0], y.vel[2]);
     if (this.tool === 'laser' && this.laser.active) {
-      this.targetPos = [this.laser.pos[0], this.laser.pos[2]];
+      this.targetPos = this._clampCatWalk(this.laser.pos[0], this.laser.pos[2]);
       if (this.action !== 'pounce') this.setAction('pounce');
     } else if (this.tool === 'yarn' && yarnSpeed > 0.14) {
-      this.targetPos = [y.pos[0], y.pos[2]];
+      this.targetPos = this._clampCatWalk(y.pos[0], y.pos[2]);
       if (this.action !== 'pounce') this.setAction('pounce');
     }
 
@@ -494,24 +545,29 @@ export class CatSimV3 {
 
     this.speed += (wantSpeed - this.speed) * Math.min(1.0, cdt * 7.5);
     if (this.speed > 0.015) {
-      this.pos[0] += Math.sin(this.yaw) * this.speed * cdt;
-      this.pos[2] += Math.cos(this.yaw) * this.speed * cdt;
-      this.pos[0] = Math.max(-1.18, Math.min(1.02, this.pos[0]));
-      this.pos[2] = Math.max(-0.88, Math.min(0.88, this.pos[2]));
+      const nx = this.pos[0] + Math.sin(this.yaw) * this.speed * cdt;
+      const nz = this.pos[2] + Math.cos(this.yaw) * this.speed * cdt;
+      const [cx, cz] = this._clampCatWalk(nx, nz);
+      this.pos[0] = cx;
+      this.pos[2] = cz;
       const phaseIdx = Math.floor(this.clipTime * 4.0);
       if (phaseIdx !== this.lastStepPhase) {
         this.lastStepPhase = phaseIdx;
         if (audio) audio.pawStep(this.getFloorY(this.pos[0], this.pos[2]) > 0.005);
       }
     }
+    // Always keep cat clear of coffee table even after instant pose/walk swaps!
+    const [scx, scz] = this._clampCatWalk(this.pos[0], this.pos[2]);
+    this.pos[0] = scx; this.pos[2] = scz;
     // Track exact rug / cat-bed surface height smoothly!
     const targetFloorY = this.getFloorY(this.pos[0], this.pos[2]);
     this.pos[1] += (targetFloorY - this.pos[1]) * Math.min(1.0, cdt * 9.0);
 
-    // Gentle autonomous cozy living-room loop when untouched
+    // Gentle autonomous cozy living-room loop when untouched (let sleeping cats nap peacefully longer!)
     if (this.petting < 0.05 && this.tool !== 'laser') {
       this.autoIdleSec += cdt;
-      if (this.autoMode && this.autoIdleSec > 11.5) {
+      const idleLimit = this.action === 'sleep' ? 36.0 : 12.0;
+      if (this.autoMode && this.autoIdleSec > idleLimit) {
         this.autoIdleSec = 0.0;
         const r = Math.random();
         if (r < 0.22) this.walkTo((Math.random() - 0.5) * 0.9, -0.25 + Math.random() * 0.65, 'sit');

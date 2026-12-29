@@ -450,6 +450,7 @@ export class CatRendererV3 {
         { binding: 7, resource: this.shadowView },
         { binding: 8, resource: this.tEnvDay.createView() },
         { binding: 9, resource: this.tEnvNight.createView() },
+        { binding: 10, resource: this.sampFur },
       ],
     });
   }
@@ -531,6 +532,8 @@ export class CatRendererV3 {
     this.shellCount = w < 760 ? 32 : 48; // 48-shell silk fur on desktop, rock-solid 60 FPS 32-shell on mobile!
     this.canvas.width = this.width;
     this.canvas.height = this.height;
+    if (this.hdrTex) this.hdrTex.destroy();
+    if (this.depthTex) this.depthTex.destroy();
     this.hdrTex = this.device.createTexture({
       size: [this.width, this.height], format: 'rgba16float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,

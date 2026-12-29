@@ -1,9 +1,15 @@
-# 橘猫 3D — 午后暖光里的陪伴 (`cat-3d-webgpu` v7.0)
+# 橘猫 3D — 午后暖光里的陪伴 (`cat-3d-webgpu` v7.2)
 
 零引擎、纯原生 **WebGPU + WGSL** 打造的真 3D 自由动作橘猫互动网页体验。在云端 Tesla T4 上使用 **Blender 4.2.4 LTS + Cycles CUDA** 完成零撕裂解剖级蒙皮、累加世界角正向头部校准、解析 2-Bone IK 动作重构、全 **865 帧**逐帧体检与 9 组 `0.1°` 无缝循环动作导出，并在浏览器端实现 **60.6 FPS @ 1080p** 的 **48 层 4 阶超细丝绒毛发**、真实蓬松「炸毛 / 梳毛」、无缝双眼闭眼与自主好奇转头注视 AI。
 
 - **在线体验**：https://huoliren2010.github.io/cat-3d-webgpu/
 - **仓库**：https://github.com/huoliren2010/cat-3d-webgpu
+
+## 核心升级（v7.2 — 全场景深度自测与交互打磨）
+- **消除左窗框共面 Z-fighting（`assets/room_v3.glb`）**：无损平移 `Win_Jamb_B/F`、`Win_Head_Line`、`Win_Trim_*`、`Win_Apron`、`Base_Left/Back`、`Chair_Back` 与窗棂等 13 个木饰节点（`4–10mm`），彻底消除斜向黑白斑马纹闪烁。
+- **茶几与猫窝双向物理防穿模（`src/sim/cat_sim_v3.js`）**：接入 `room_probes.json` 数据驱动的 `coffeeTableBounds` 与 `catBedOuterRadius` 推离/反弹机制，猫咪与毛线球再不会穿入茶几或卡入猫窝护边；点击茶几会优雅走到桌旁坐下观望；「呼噜睡 / 去猫窝」熟睡保持时间延长至 `36s`。
+- **双端 HUD 与跨平台图标净化（`index.html` + `src/main.js`）**：全部右上角按钮（含声音开关与昼夜切换）改为内联 SVG，消除无 Emoji 字体环境的 `☒` 方块；`<=1640px` 屏幕提示条居中上移避免与底栏动作条重叠，`<=900px` 或横屏 `<=520px` 高自动隐藏。
+- **交互与渲染稳定性修复（`src/main.js` + `src/gpu/renderer_v3.js` + `src/shaders/cat_v3.wgsl` + `src/shaders/room_v3.wgsl`）**：修复激光模式单击误触发走动/叫声、纯悬停误触发凹陷与揉毛音、缺失 `pointercancel` 释放及姿态自适应命中椭球；修复 `resize()` `hdrTex/depthTex` 纹理泄漏；新增 `@binding(10) sampFur`（`U=clamp/V=repeat`）保障圆柱毛流接缝无缝；暖夜新月下移居中完整露出窗格。
 
 ## 核心升级（v7.0）
 - **48 层 4 阶域扭曲超细丝绒毛发（`cat_v3.wgsl` + `renderer_v3.js`）**：桌面端升级至 **48 层**柔化壳层（移动端 `<760px` 自动 `32` 层保 `60 FPS`），采样升级为 `185 / 440 / 960 / 1850`（纵向 `34 / 82 / 185 / 340`）4 阶有机扭曲细丝，配合 `fwidth` 方差守恒防远景闪烁，近景绒毛根根纤细、远景柔滑如绸。

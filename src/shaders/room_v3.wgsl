@@ -220,7 +220,7 @@ fn fsRoom(in : VSOut, @builtin(front_facing) ff : bool) -> @location(0) vec4f {
     let nZen = vec3f(0.009, 0.018, 0.054);
     let nHor = vec3f(0.022, 0.038, 0.095);
     var nightSky = mix(nHor, nZen, pow(max(h, 1e-4), 0.75));
-    let mp = in.uv - vec2f(0.64, 0.26);
+    let mp = in.uv - vec2f(0.62, 0.36);
     let moonOuter = smoothstep(0.088, 0.074, length(mp));
     let moonCut = smoothstep(0.072, 0.084, length(mp - vec2f(0.032, 0.020)));
     let crescent = moonOuter * moonCut;

@@ -253,3 +253,12 @@
 - **治本修复**：1) 改为 targetPos[1] 并在春弹簧前加 Number.isFinite 防护；2) 仅在离地时积分重力、静止锁定 vel[1]=0、提高真实撞击弹跳阈值至 -0.55；3) 为 pounce 拍球增加 0.95s 冷却与 2 次上限，停稳自动坐下；4) 新增 20,000 步 Node fuzz + 真实按钮/点地毯/抛球 Playwright 端到端测试
 - **回归验证**：Node fuzz 20,000 步 nanHits 20000->0、空置弹跳 60/30/20fps 200/100/67->0 (0.00mm)、抛球 539->3 次停稳坐下；cat3d-v7 真实点击散步/地毯/毛球 4 张 WebGPU 实机图全部完整无误
 - **禁止反模式**：严禁在 QA 里全部锁定 manual angles / clearTarget 而从不测真实 UI 点击分支，严禁对地面静置刚体先累加重力再做小阈值弹跳判定
+
+### LL-027 | 2026-12-29 | 静态房间 GLB 共面窗框 Z-fighting、家具双向穿模、1280px/横屏底栏重叠与跨平台 Emoji 豆腐块
+- **影响范围**：huoliren2010/cat-3d-webgpu v7.2 (assets/room_v3.glb, src/sim/cat_sim_v3.js, src/main.js, src/gpu/renderer_v3.js, src/shaders/cat_v3.wgsl, src/shaders/room_v3.wgsl, index.html)
+- **故障现象**：全场景深度自测检出：(1) 左窗框 Win_Jamb_B/F 与墙体在 z=-1.38/0.68 完全共面导致斜向黑白斑马纹 Z-fighting；(2) 猫与毛线球走/滚穿茶几及猫窝护边；(3) 1280×720 与 844×390 下左下提示条 .hint-bl 与底中动作栏 .hud-bc 重叠；(4) 无彩色 Emoji 字体的 Linux Chrome 上 btnAudio/btnMood 显示 ☒ 豆腐块；(5) 激光模式单击误触发 walkTo/meow，悬停未按下误触发凹陷与揉毛音，缺 pointercancel，resize() 泄漏 hdrTex/depthTex，tFurMem 误绑 U=repeat/V=clamp 采样器。
+- **根因层**：几何层：Blender 导出的窗框/踢脚线与墙体开洞面共享同一精确坐标平面且 opaque 渲染启用 cullMode=none，导致双面深度竞争。物理层：角色与毛球仅做房间矩形钳制未引入 room_probes.json 的 coffeeTableBounds 与 catBedOuterRadius 障碍体推离。UI/交互层：依赖 1920×1080 验收隐藏了 1280px 提示条碰撞，且工具栏混用 Emoji 与 SVG；pointerup 漏判 laser，hover 复用 touch.strength，圆柱毛流纹理共用平铺采样器。
+- **为何漏审**：先前 QA 仅在 1920×1080 桌面和 390×844 竖屏校验默认居中机位，未跑 1280×720 笔记本视口、844×390 横屏、家具碰撞点击与窗框斜向极限视角，也未对 btnAudio/btnMood 切换态和 hover 态做断言。
+- **治本修复**：在 room_v3.glb 中无损平移 13 个共面木饰节点（4–10mm 避开墙面/玻璃共面）；cat_sim_v3.js 引入数据驱动 _pushOutTable/_clampCatWalk 与猫窝外圈反弹，并把熟睡自主保持时长延长至 36s；index.html 用内联 SVG 替换全部 Emoji、@media(max-width:1640px) 上移提示条并在 <=900px 或 <=520px 高时隐藏；main.js 修复 laser 单击、hover 零凹陷零揉毛音、pointercancel 与姿态自适应 approxCatHit；renderer_v3.js 补 resize() .destroy() 并在 @binding(10) 绑定 sampFur（U=clamp/V=repeat）。
+- **回归验证**：25,000 步 Node 碰撞/NaN 压力测试（nans=0, catTableHits=0, yarnTableHits=0, yarnBedHits=0, idleBounces=0, sleepHeld30s=true）+ cat3d-v7 硬件 WebGPU 全 24 场景首测与 9 张定点复审截图（0 console/page/gpu 错误、hover_touch_strength=0、laser_click_immediate_action='pounce'）。
+- **禁止反模式**：严禁让木框/踢脚线等装饰节点与开洞墙面共用精确坐标平面；严禁仅用 1920×1080 单分辨率验收就跳过 1280×720 与手机横屏；严禁在跨平台交互按钮上裸用 Emoji 代替内联 SVG；严禁把悬停视线追踪和按压抚摸受力/音效混写进同一强度字段。

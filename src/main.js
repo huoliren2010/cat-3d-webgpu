@@ -21,11 +21,20 @@ async function fetchBitmapOpt(url) {
 }
 
 function approxCatHit(ray, sim) {
-  const cy = sim.pos[1] + (sim.action === 'belly' ? 0.13 : (sim.action === 'sleep' ? 0.12 : 0.24));
+  const isSleep = sim.action === 'sleep';
+  const isBelly = sim.action === 'belly';
+  const cy = sim.pos[1] + (isBelly ? 0.14 : (isSleep ? 0.11 : (sim.action === 'sit' ? 0.22 : 0.23)));
   const cx = sim.pos[0], cz = sim.pos[2];
-  const rx = 0.20, ry = 0.23, rz = 0.30;
-  const ox = (ray.origin[0]-cx)/rx, oy = (ray.origin[1]-cy)/ry, oz = (ray.origin[2]-cz)/rz;
-  const dx = ray.dir[0]/rx, dy = ray.dir[1]/ry, dz = ray.dir[2]/rz;
+  // Rotate ray into cat-local frame so petting flank/tail/head works accurately from any yaw!
+  const cs = Math.cos(-sim.yaw), sn = Math.sin(-sim.yaw);
+  const rox = ray.origin[0] - cx, roy = ray.origin[1] - cy, roz = ray.origin[2] - cz;
+  const loX = rox * cs - roz * sn, loZ = rox * sn + roz * cs;
+  const ldX = ray.dir[0] * cs - ray.dir[2] * sn, ldZ = ray.dir[0] * sn + ray.dir[2] * cs;
+  const rx = isSleep ? 0.25 : 0.19;
+  const ry = isSleep ? 0.12 : (isBelly ? 0.15 : 0.23);
+  const rz = isSleep ? 0.27 : (sim.action === 'stretch' ? 0.34 : 0.30);
+  const ox = loX / rx, oy = roy / ry, oz = loZ / rz;
+  const dx = ldX / rx, dy = ray.dir[1] / ry, dz = ldZ / rz;
   const a = dx*dx + dy*dy + dz*dz;
   const b = 2*(ox*dx + oy*dy + oz*dz);
   const c = ox*ox + oy*oy + oz*oz - 1.0;
@@ -36,10 +45,9 @@ function approxCatHit(ray, sim) {
   const hx = ray.origin[0] + ray.dir[0]*t;
   const hy = ray.origin[1] + ray.dir[1]*t;
   const hz = ray.origin[2] + ray.dir[2]*t;
-  const lx = hx - cx, lz = hz - cz;
+  const bx = loX + ldX * t;
+  const bz = loZ + ldZ * t;
   const ly = hy - sim.pos[1];
-  const cs = Math.cos(-sim.yaw), sn = Math.sin(-sim.yaw);
-  const bx = lx*cs - lz*sn, bz = lx*sn + lz*cs;
   // Exact 1:1 cylindrical UV matching cat_v3.wgsl catRestCylUV(restPos)!
   const u = Math.max(0.02, Math.min(0.98, (bz + 0.28) / 0.56));
   const ang = Math.atan2(bx, -(ly - 0.20));
@@ -187,13 +195,13 @@ async function boot() {
       const fl = hitFloor(ray, sim.rugTopY);
       if (fl) sim.setHoverTarget([fl[0], fl[1] + 0.12, fl[2]]);
     }
-    if (hitCat && (draggingFur || sim.tool === 'pet' || sim.tool === 'comb' || sim.tool === 'ruffle')) {
+    if (draggingFur && hitCat && (sim.tool === 'pet' || sim.tool === 'comb' || sim.tool === 'ruffle')) {
       const du = hitCat.u - lastUV[0], dv = hitCat.v - lastUV[1];
       const spd = Math.hypot(du, dv);
       sim.touch.pos = hitCat.pos;
-      sim.touch.strength = draggingFur ? 1.0 : 0.35;
+      sim.touch.strength = 1.0;
       sim.touch.dir = [dx * 0.045, -dy * 0.045, 0];
-      if (draggingFur && spd > 0.001) {
+      if (spd > 0.001) {
         const modeNum = sim.tool === 'comb' ? 1 : (sim.tool === 'ruffle' ? 2 : 0);
         // True anatomical grain dot: du > 0 strokes tail->nose (against grain!), du < 0 strokes nose->tail (smooth!)
         const grain = du < 0 ? 0.85 : -0.85;
@@ -207,12 +215,14 @@ async function boot() {
       }
       lastUV = [hitCat.u, hitCat.v];
     } else if (!draggingFur) {
-      sim.touch.strength *= 0.85;
+      // Hovering only draws the cat's curious gaze — never dents fur or plays rubbing audio!
+      sim.touch.strength *= 0.72;
+      if (sim.touch.strength < 0.02) sim.touch.strength = 0.0;
     }
   });
 
-  canvas.addEventListener('pointerup', (e) => {
-    if (movedDist < 7 && !draggingFur && sim.tool !== 'yarn') {
+  const releasePointer = (e, allowTap = true) => {
+    if (allowTap && movedDist < 7 && !draggingFur && sim.tool !== 'yarn' && sim.tool !== 'laser') {
       const [nx, ny] = pointerToNdc(e);
       const fl = hitFloor(renderer.screenRay(nx, ny), sim.rugTopY);
       if (fl) {
@@ -224,7 +234,10 @@ async function boot() {
     }
     draggingOrbit = false; draggingFur = false;
     sim.touch.strength *= 0.35;
-  });
+    try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch {}
+  };
+  canvas.addEventListener('pointerup', (e) => releasePointer(e, true));
+  canvas.addEventListener('pointercancel', (e) => releasePointer(e, false));
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -255,19 +268,25 @@ async function boot() {
   });
   document.getElementById('btnBed').addEventListener('click', () => { audio.unlock(); sim.napInBed(); audio.meow(540, 0.28, 0.06); });
 
-  const moodIcons = ['☀️', '🌇', '🌙'];
+  const moodSvgs = [
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10V2"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="M16 18a4 4 0 0 0-8 0"/></svg>',
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  ];
   const btnMood = document.getElementById('btnMood');
   const applyMood = (m) => {
     renderer.setMood(m);
-    btnMood.textContent = moodIcons[renderer.mood];
+    btnMood.innerHTML = moodSvgs[renderer.mood];
     btnMood.classList.toggle('active', renderer.mood > 0);
   };
   btnMood.addEventListener('click', () => applyMood(renderer.mood + 1));
 
+  const audioOnSvg = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+  const audioOffSvg = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
   const btnAudio = document.getElementById('btnAudio');
   btnAudio.addEventListener('click', () => {
     audio.unlock(); audio.enabled = !audio.enabled;
-    btnAudio.textContent = audio.enabled ? '🔊' : '🔇';
+    btnAudio.innerHTML = audio.enabled ? audioOnSvg : audioOffSvg;
     btnAudio.classList.toggle('active', !audio.enabled);
   });
   document.getElementById('btnResetFur').addEventListener('click', () => renderer.resetFur());
@@ -330,6 +349,9 @@ async function boot() {
     setShellCount(n) { renderer.shellCount = Math.max(8, Math.min(64, n | 0)); },
     combAll() { renderer.setGlobalRuffle(0.0, true); renderer.applyFurBrush(0.5, 0.5, -1, 0, 1, 0.65, 1.0, 1.0); },
     resetFur() { renderer.resetFur(); },
+    walkTo(x, z, finish = 'sit') { sim.walkTo(x, z, finish); },
+    tossYarn(vx, vz) { sim.tossYarn(vx, vz); },
+    setYarnPos(x, z) { sim.yarn.pos = [x, sim.rugTopY + sim.yarn.radius, z]; sim.yarn.vel = [0, 0, 0]; },
     stepSim(sec = 1.0) {
       const steps = Math.max(1, Math.round(sec * 30));
       const { pos } = getCamPos();
@@ -341,6 +363,11 @@ async function boot() {
         clipName: sim.clipName,
         clipsLoaded: Object.keys(catGlb.clips || {}),
         pos: sim.pos.map((v) => +v.toFixed(3)),
+        yarnPos: sim.yarn.pos.map((v) => +v.toFixed(3)),
+        yarnVel: sim.yarn.vel.map((v) => +v.toFixed(3)),
+        touchStrength: +sim.touch.strength.toFixed(3),
+        globalRuffle: +renderer.globalRuffle.toFixed(3),
+        targetPos: sim.targetPos ? sim.targetPos.map((v) => +v.toFixed(3)) : null,
         bones: sim.bones.length,
         roomParts: roomGlb.parts.length,
         yarnParts: yarnGlb ? yarnGlb.parts.length : 0,

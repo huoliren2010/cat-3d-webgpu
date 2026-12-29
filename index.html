@@ -38,6 +38,10 @@
       border: none; background: transparent; color: #f2e6d6; cursor: pointer;
       font-family: inherit; font-size: 12px; transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
+    .tool-btn:focus-visible, .icon-btn:focus-visible, .act-btn:focus-visible {
+      outline: 2px solid rgba(251, 211, 141, 0.78);
+      outline-offset: 1px;
+    }
     .tool-bar { display: flex; gap: 3px; padding: 4px; border-radius: 999px; }
     .tool-btn { padding: 6px 11px; border-radius: 999px; white-space: nowrap; }
     .tool-btn:hover, .act-btn:hover, .icon-btn:hover { background: rgba(255, 236, 206, 0.13); }
@@ -61,7 +65,19 @@
       position: fixed; bottom: 18px; left: 16px; font-size: 11px; color: rgba(252, 242, 228, 0.86);
       background: rgba(28, 22, 18, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
       padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(255, 236, 206, 0.12);
-      z-index: 5; pointer-events: none;
+      z-index: 5; pointer-events: none; white-space: nowrap;
+    }
+    @media (max-width: 1640px) {
+      .hint-bl { bottom: 68px; left: 50%; transform: translateX(-50%); font-size: 10.5px; opacity: 0.82; }
+    }
+    @media (max-width: 900px), (max-height: 520px) {
+      .hint-bl { display: none; }
+    }
+    @media (max-height: 460px) {
+      .hud-tl { top: 10px; left: 10px; }
+      .hud-tr { top: 10px; right: 10px; }
+      .hud-bc { bottom: 10px; padding: 4px 5px; }
+      .act-btn { padding: 5px 10px; font-size: 11px; }
     }
     #loadingOverlay, #fallbackMsg {
       position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -111,9 +127,9 @@
       <button class="tool-btn" data-tool="yarn" title="丢毛线球">毛球</button>
     </div>
     <button class="glass icon-btn" id="btnResetFur" title="抚平毛发" aria-label="抚平毛发"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-    <button class="glass icon-btn" id="btnAudio" title="声音开关 (M)" aria-label="声音开关">🔊</button>
+    <button class="glass icon-btn" id="btnAudio" title="声音开关 (M)" aria-label="声音开关"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
     <button class="glass icon-btn" id="btnResetCam" title="重置视角" aria-label="重置视角"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg></button>
-    <button class="glass icon-btn" id="btnMood" title="光线氛围切换: 午后 / 黄昏 / 暖夜 (N)" aria-label="光线切换">☀️</button>
+    <button class="glass icon-btn" id="btnMood" title="光线氛围切换: 午后 / 黄昏 / 暖夜 (N)" aria-label="光线切换"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></button>
   </div>
 
   <div class="hint-bl">拖动空白环绕 · 滚轮贴近看胡须 · 点地毯/猫窝唤它走过去 · 拖动猫身撸毛呼噜 · 按 T 逗它转头歪头</div>

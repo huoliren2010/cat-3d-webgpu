@@ -64,6 +64,7 @@ fn ruffleZoneBoost(rp : vec3f, faceDist : f32) -> f32 {
 @group(0) @binding(7) var tShadow : texture_depth_2d;     // 2048x2048 depth32float
 @group(0) @binding(8) var tEnvDay : texture_2d<f32>;      // equirectangular Cycles day room (sRGB bytes)
 @group(0) @binding(9) var tEnvNight : texture_2d<f32>;    // equirectangular Cycles night room (sRGB bytes)
+@group(0) @binding(10) var sampFur : sampler;             // U=clamp-to-edge (tail->nose), V=repeat (belly wrap!)
 
 struct VSBaseIn {
   @location(0) pos     : vec3f,
@@ -248,7 +249,7 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
   // Safe fallback if v2 asset packs 0 in B channel; honors baked [0.05..1.0] scale in v3!
   let texLenScale = select(mrV.b, 1.0, mrV.b < 0.01);
 
-  let furMem = textureSampleLevel(tFurMem, sampL, furUV, 0.0);
+  let furMem = textureSampleLevel(tFurMem, sampFur, furUV, 0.0);
   let zb = 128.0 / 255.0;
   let memFlow = (furMem.rg - vec2f(zb)) * 2.0;
   let globalRuffle = clamp(F.probeZP.w, 0.0, 1.0);
@@ -474,7 +475,7 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   let albSrgb = textureSampleLevel(tAlbedo, sampL, in.uv, 0.0).rgb;
   let mr = textureSampleLevel(tMR, sampL, in.uv, 0.0);
   let furUV = catRestCylUV(in.restPos);
-  let furMem = textureSampleLevel(tFurMem, sampL, furUV, 0.0);
+  let furMem = textureSampleLevel(tFurMem, sampFur, furUV, 0.0);
   let effRuffle = clamp(max(furMem.b, F.probeZP.w * 0.92), 0.0, 1.0);
   let furMask = mr.r;
   let rough = clamp(mr.g, 0.025, 0.92);
@@ -594,7 +595,7 @@ fn fsFur(in : VSOut) -> @location(0) vec4f {
   let albSrgb = textureSampleLevel(tAlbedo, sampL, in.uv, 0.0).rgb;
   let mr = textureSampleLevel(tMR, sampL, in.uv, 0.0);
   let furUV = catRestCylUV(in.restPos);
-  let furMem = textureSampleLevel(tFurMem, sampL, furUV, 0.0);
+  let furMem = textureSampleLevel(tFurMem, sampFur, furUV, 0.0);
   let furMask = mr.r;
   let cavityAO = select(mr.a, 1.0, mr.a < 0.01);
 
