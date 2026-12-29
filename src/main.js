@@ -37,13 +37,15 @@ function approxCatHit(ray, sim) {
   const hy = ray.origin[1] + ray.dir[1]*t;
   const hz = ray.origin[2] + ray.dir[2]*t;
   const lx = hx - cx, lz = hz - cz;
+  const ly = hy - sim.pos[1];
   const cs = Math.cos(-sim.yaw), sn = Math.sin(-sim.yaw);
   const bx = lx*cs - lz*sn, bz = lx*sn + lz*cs;
-  return {
-    pos: [hx, hy, hz],
-    u: Math.max(0.02, Math.min(0.98, 0.5 + bx * 1.45)),
-    v: Math.max(0.02, Math.min(0.98, 0.5 + bz * 1.25 + (hy - cy) * 0.55)),
-  };
+  // Exact 1:1 cylindrical UV matching cat_v3.wgsl catRestCylUV(restPos)!
+  const u = Math.max(0.02, Math.min(0.98, (bz + 0.28) / 0.56));
+  const ang = Math.atan2(bx, -(ly - 0.20));
+  let v = (ang + Math.PI) / (Math.PI * 2);
+  v = v - Math.floor(v);
+  return { pos: [hx, hy, hz], u, v, localPos: [bx, ly, bz] };
 }
 
 function hitFloor(ray, floorY = 0.012) {
@@ -86,7 +88,7 @@ async function boot() {
     catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp,
     furStep, shadow, cat, whisker, eyelid, room, particles, post,
   ] = await Promise.all([
-    loadSceneGLB('assets/hero_cat_v6.glb'),
+    loadSceneGLB('assets/hero_cat_v7.glb'),
     loadSceneGLB('assets/room_v3.glb'),
     loadSceneGLB('assets/yarn_ball_v3.glb').catch(() => null),
     fetchJsonOpt('assets/room_probes.json'),
@@ -193,8 +195,13 @@ async function boot() {
       sim.touch.dir = [dx * 0.045, -dy * 0.045, 0];
       if (draggingFur && spd > 0.001) {
         const modeNum = sim.tool === 'comb' ? 1 : (sim.tool === 'ruffle' ? 2 : 0);
-        const grain = du >= 0 ? 0.55 : -0.65;
-        renderer.applyFurBrush(hitCat.u, hitCat.v, du/spd, dv/spd, modeNum, 0.12, 0.95, grain);
+        // True anatomical grain dot: du > 0 strokes tail->nose (against grain!), du < 0 strokes nose->tail (smooth!)
+        const grain = du < 0 ? 0.85 : -0.85;
+        let dvWrap = dv;
+        if (dvWrap > 0.5) dvWrap -= 1.0;
+        if (dvWrap < -0.5) dvWrap += 1.0;
+        const spdW = Math.hypot(du, dvWrap) || 1;
+        renderer.applyFurBrush(hitCat.u, hitCat.v, du/spdW, dvWrap/spdW, modeNum, 0.14, 0.96, grain);
         sim.petting = 1.0;
         sim.intimacy = Math.min(100, sim.intimacy + 0.22);
       }
@@ -233,6 +240,9 @@ async function boot() {
     btn.addEventListener('click', () => {
       audio.unlock(); sim.tool = btn.dataset.tool;
       if (sim.tool !== 'laser') sim.laser.active = false;
+      // Clicking 炸毛 immediately gives adorable fluffy bottlebrush-tail & puffed-back silhouette!
+      if (sim.tool === 'ruffle') { renderer.setGlobalRuffle(0.88); audio.trill(); }
+      else if (sim.tool === 'comb' || sim.tool === 'pet') { renderer.setGlobalRuffle(0.0); }
       setActive('[data-tool]', btn);
     });
   });
@@ -316,7 +326,9 @@ async function boot() {
     setPetting(on) { sim.petting = on ? 1.0 : 0.0; sim.greetingHearts = on ? 1.0 : 0.0; },
     setLaser(x, z, on = true) { sim.tool = 'laser'; sim.laser.pos = [x, sim.rugTopY + 0.003, z]; sim.laser.active = on; },
     ruffleAll(u = 0.5, v = 0.5, r = 0.45) { renderer.applyFurBrush(u, v, -1, 0, 2, r, 1.0, -1.0); },
-    combAll() { renderer.applyFurBrush(0.5, 0.5, 1, 0, 1, 0.65, 1.0, 1.0); },
+    setGlobalRuffle(val, instant = true) { renderer.setGlobalRuffle(val, instant); },
+    setShellCount(n) { renderer.shellCount = Math.max(8, Math.min(64, n | 0)); },
+    combAll() { renderer.setGlobalRuffle(0.0, true); renderer.applyFurBrush(0.5, 0.5, -1, 0, 1, 0.65, 1.0, 1.0); },
     resetFur() { renderer.resetFur(); },
     stepSim(sec = 1.0) {
       const steps = Math.max(1, Math.round(sec * 30));

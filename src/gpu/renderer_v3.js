@@ -129,7 +129,9 @@ export class CatRendererV3 {
     this.targetNight = 0.0;
     this.goldenMix = 0.0;
     this.targetGolden = 0.0;
-    this.shellCount = 28;
+    this.shellCount = 48;
+    this.globalRuffle = 0.0;
+    this.targetGlobalRuffle = 0.0;
     this.lastInvViewProj = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
     this.pendingBrushes = [];
 
@@ -157,8 +159,9 @@ export class CatRendererV3 {
     this.dayProbes = scaleProbe(rawDP, DEFAULT_DAY_PROBES, 0.44);
     this.nightProbes = scaleProbe(rawNP, DEFAULT_NIGHT_PROBES, 0.012);
 
-    // Samplers
+    // Samplers (sampLinear uses U=clamp, V=repeat for seamless cylindrical catRestCylUV belly wrap!)
     this.sampLinear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'clamp-to-edge' });
+    this.sampFur = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'repeat' });
     this.sampRepeat = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
     this.sampCmp = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
 
@@ -276,7 +279,7 @@ export class CatRendererV3 {
     this.furBG = [0, 1].map((i) => device.createBindGroup({
       layout: this.furPipe.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: this.sampLinear },
+        { binding: 0, resource: this.sampFur },
         { binding: 1, resource: this.furViews[i] },
         { binding: 2, resource: { buffer: this.furStepBuf } },
       ],
@@ -525,6 +528,7 @@ export class CatRendererV3 {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.width = Math.max(2, Math.floor(w * dpr));
     this.height = Math.max(2, Math.floor(h * dpr));
+    this.shellCount = w < 760 ? 32 : 48; // 48-shell silk fur on desktop, rock-solid 60 FPS 32-shell on mobile!
     this.canvas.width = this.width;
     this.canvas.height = this.height;
     this.hdrTex = this.device.createTexture({
@@ -559,7 +563,14 @@ export class CatRendererV3 {
   }
 
   resetFur() {
+    this.targetGlobalRuffle = 0.0;
+    this.globalRuffle = 0.0;
     this.pendingBrushes.push({ u: 0.5, v: 0.5, du: 0, dv: 0, mode: 3, radius: 1.0, strength: 1.0, grainAlign: 0 });
+  }
+
+  setGlobalRuffle(val, instant = false) {
+    this.targetGlobalRuffle = Math.max(0, Math.min(1, val));
+    if (instant) this.globalRuffle = this.targetGlobalRuffle;
   }
 
   screenRay(ndcX, ndcY) {
@@ -580,6 +591,7 @@ export class CatRendererV3 {
     this.frameIdx++;
     this.nightMix += (this.targetNight - this.nightMix) * Math.min(1, dt * 3.0);
     this.goldenMix += (this.targetGolden - this.goldenMix) * Math.min(1, dt * 3.0);
+    this.globalRuffle += (this.targetGlobalRuffle - this.globalRuffle) * Math.min(1, dt * 5.2);
 
     const aspect = this.width / Math.max(1, this.height);
     const fovY = aspect < 0.85 ? 0.90 : 0.72; // Widen FOV gracefully on portrait mobile!
@@ -632,12 +644,12 @@ export class CatRendererV3 {
     cf[56]=this.lampPosWorld[0]; cf[57]=this.lampPosWorld[1]; cf[58]=this.lampPosWorld[2]; cf[59]=lampPower;
     cf[60]=sim.touch.pos[0]; cf[61]=sim.touch.pos[1]; cf[62]=sim.touch.pos[2]; cf[63]=sim.touch.strength;
     cf[64]=sim.touch.dir[0]; cf[65]=sim.touch.dir[1]; cf[66]=sim.touch.dir[2]; cf[67]=sim.tool === 'comb' ? 1.0 : 0.0;
-    cf[68]=this.shellCount; cf[69]=0.0115; cf[70]=0.48 + sim.purr * 0.52; cf[71]=sim.pupilDilation;
+    cf[68]=this.shellCount; cf[69]=0.0112; cf[70]=0.48 + sim.purr * 0.52; cf[71]=sim.pupilDilation;
     cf[72]=pXP[0]; cf[73]=pXP[1]; cf[74]=pXP[2]; cf[75]=gd;
     cf[76]=pXN[0]; cf[77]=pXN[1]; cf[78]=pXN[2]; cf[79]=0;
     cf[80]=pYP[0]; cf[81]=pYP[1]; cf[82]=pYP[2]; cf[83]=0;
     cf[84]=pYN[0]; cf[85]=pYN[1]; cf[86]=pYN[2]; cf[87]=sim.blinkProgress || 0.0;
-    cf[88]=pZP[0]; cf[89]=pZP[1]; cf[90]=pZP[2]; cf[91]=0;
+    cf[88]=pZP[0]; cf[89]=pZP[1]; cf[90]=pZP[2]; cf[91]=this.globalRuffle;
     cf[92]=pZN[0]; cf[93]=pZN[1]; cf[94]=pZN[2]; cf[95]=0;
     dev.queue.writeBuffer(this.catFrameBuf, 0, cf);
 

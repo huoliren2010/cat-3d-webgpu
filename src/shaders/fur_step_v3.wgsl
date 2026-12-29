@@ -42,7 +42,8 @@ fn vsMain(@builtin(vertex_index) vid : u32) -> VSOut {
 @fragment
 fn fsMain(in : VSOut) -> @location(0) vec4f {
   let zb = 128.0 / 255.0;
-  let uvSafe = clamp(in.uv, vec2f(0.001), vec2f(0.999));
+  // U = tail->nose [0..1] (clamped); V = cylindrical angle around spine [0..1] (wrapped seamlessly!)
+  let uvSafe = vec2f(clamp(in.uv.x, 0.002, 0.998), fract(in.uv.y));
   let prev = textureSampleLevel(prevFur, sampL, uvSafe, 0.0);
 
   if (U.params.z > 2.5) {
@@ -56,10 +57,12 @@ fn fsMain(in : VSOut) -> @location(0) vec4f {
   // Anisotropic brush-line smoothing along stroke tangent -> silky coherent hair locks!
   let sDirRaw = U.brushUv.zw;
   let sLen = length(sDirRaw);
-  let sDir = select(vec2f(0.0, 1.0), sDirRaw / max(sLen, 1e-5), sLen > 1e-4);
+  let sDir = select(vec2f(1.0, 0.0), sDirRaw / max(sLen, 1e-5), sLen > 1e-4);
   let texel = 1.0 / 512.0;
-  let nPos = textureSampleLevel(prevFur, sampL, clamp(uvSafe + sDir * texel * 1.6, vec2f(0.001), vec2f(0.999)), 0.0);
-  let nNeg = textureSampleLevel(prevFur, sampL, clamp(uvSafe - sDir * texel * 1.6, vec2f(0.001), vec2f(0.999)), 0.0);
+  let nPosUV = vec2f(clamp(uvSafe.x + sDir.x * texel * 1.6, 0.002, 0.998), fract(uvSafe.y + sDir.y * texel * 1.6));
+  let nNegUV = vec2f(clamp(uvSafe.x - sDir.x * texel * 1.6, 0.002, 0.998), fract(uvSafe.y - sDir.y * texel * 1.6));
+  let nPos = textureSampleLevel(prevFur, sampL, nPosUV, 0.0);
+  let nNeg = textureSampleLevel(prevFur, sampL, nNegUV, 0.0);
   let avgFlow = ((nPos.rg - vec2f(zb)) + (nNeg.rg - vec2f(zb))) * 0.5;
   let avgRuff = (nPos.b + nNeg.b) * 0.5;
   let avgGroom = (nPos.a + nNeg.a) * 0.5;
@@ -89,33 +92,37 @@ fn fsMain(in : VSOut) -> @location(0) vec4f {
   }
 
   if (U.params.y > 0.5) {
-    let rad = max(0.018, U.params.x);
-    let diff = uvSafe - U.brushUv.xy;
-    let d = length(diff);
-    if (d < rad * 1.45) {
+    let rad = max(0.022, U.params.x);
+    let dx = uvSafe.x - U.brushUv.x;
+    // Wrap cylindrical V delta across belly seam [-0.5, +0.5]
+    var dy = uvSafe.y - U.brushUv.y;
+    dy -= floor(dy + 0.5);
+    let d = length(vec2f(dx, dy));
+    if (d < rad * 1.55) {
       // Soft Gaussian brush kernel with clean outer fade (zero hard stamp ring!)
       let rn = d / rad;
-      let gauss = exp(-rn * rn * 2.35) * (1.0 - smoothstep(1.05, 1.45, rn));
+      let gauss = exp(-rn * rn * 2.15) * (1.0 - smoothstep(1.05, 1.55, rn));
       let w = clamp(gauss * U.extra.x, 0.0, 1.0);
       let mode = U.params.z;
       let targetFlow = clamp(sDir * 0.48, vec2f(-0.49), vec2f(0.49));
 
       if (mode > 0.5 && mode < 1.5) {
         // Comb tool: polishes ruffled fur flat + paints silky aligned Marschner highlight locks!
-        flow = mix(mix(flow, avgFlow, w * 0.35), targetFlow, clamp(w * 0.88, 0.0, 1.0));
-        ruffle *= (1.0 - clamp(w * 0.94, 0.0, 0.99));
+        flow = mix(mix(flow, avgFlow, w * 0.35), targetFlow, clamp(w * 0.90, 0.0, 1.0));
+        ruffle *= (1.0 - clamp(w * 0.96, 0.0, 0.99));
         groom = max(groom, clamp(w * 0.98, 0.0, 1.0));
-      } else if (mode > 1.5 || U.extra.z < -0.22) {
-        // Ruffle / against-grain stroke: lifts soft tousled fluffy clumps!
-        let jitterDir = vec2f(targetFlow.y, -targetFlow.x) * (sin(uvSafe.x * 37.0 + uvSafe.y * 29.0) * 0.25);
-        flow = mix(flow, clamp(targetFlow * -0.78 + jitterDir, vec2f(-0.49), vec2f(0.49)), clamp(w * 0.72, 0.0, 1.0));
-        ruffle = clamp(ruffle + w * 0.65, 0.0, 1.0);
-        groom *= (1.0 - clamp(w * 0.85, 0.0, 1.0));
+      } else if (mode > 1.5 || U.extra.z < -0.35) {
+        // Ruffle / against-grain stroke: radiating soft fluffy cowlick tufts directly under cursor!
+        let radial = select(vec2f(0.0, 1.0), vec2f(dx, dy) / max(d, 1e-4), d > 0.004);
+        let swirl = radial * 0.38 + targetFlow * -0.45;
+        flow = mix(flow, clamp(swirl, vec2f(-0.49), vec2f(0.49)), clamp(w * 0.68, 0.0, 1.0));
+        ruffle = clamp(ruffle + w * 0.72, 0.0, 1.0);
+        groom *= (1.0 - clamp(w * 0.90, 0.0, 0.99));
       } else {
         // Gentle petting stroke: softly smooths flow + subtle cozy sheen
-        flow = mix(mix(flow, avgFlow, w * 0.22), targetFlow * 0.72, clamp(w * 0.58, 0.0, 1.0));
-        ruffle *= (1.0 - clamp(w * 0.38, 0.0, 1.0));
-        groom = max(groom, clamp(w * 0.36, 0.0, 0.86));
+        flow = mix(mix(flow, avgFlow, w * 0.25), targetFlow * 0.70, clamp(w * 0.55, 0.0, 1.0));
+        ruffle *= (1.0 - clamp(w * 0.45, 0.0, 1.0));
+        groom = max(groom, clamp(w * 0.40, 0.0, 0.88));
       }
     }
   }
