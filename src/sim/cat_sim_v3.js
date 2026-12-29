@@ -299,14 +299,15 @@ export class CatSimV3 {
 
   _pickNextGaze() {
     const r = Math.random();
-    if (r < 0.24) this.gazeMode = 'camera';
-    else if (r < 0.44) this.gazeMode = 'left';
-    else if (r < 0.64) this.gazeMode = 'right';
-    else if (r < 0.76) this.gazeMode = 'window';
-    else if (r < 0.88) this.gazeMode = 'yarn';
-    else if (r < 0.95) this.gazeMode = 'bed';
+    if (r < 0.24) this.gazeMode = 'forward';
+    else if (r < 0.44) this.gazeMode = 'camera';
+    else if (r < 0.60) this.gazeMode = 'left';
+    else if (r < 0.76) this.gazeMode = 'right';
+    else if (r < 0.86) this.gazeMode = 'yarn';
+    else if (r < 0.93) this.gazeMode = 'window';
+    else if (r < 0.97) this.gazeMode = 'bed';
     else this.gazeMode = 'floor';
-    this.gazeTimer = 2.2 + Math.random() * 2.6;
+    this.gazeTimer = 2.2 + Math.random() * 2.4;
     if (this.gazeMode === 'left' || this.gazeMode === 'window') this.earTwitchL = Math.max(this.earTwitchL, 0.75);
     else if (this.gazeMode === 'right' || this.gazeMode === 'yarn') this.earTwitchR = Math.max(this.earTwitchR, 0.75);
   }
@@ -542,24 +543,37 @@ export class CatSimV3 {
         yawLim = 0.28; pitchLim = 0.16; rollLim = 0.12;
         tgtYaw = 0.18 * Math.sin(this.time * 1.1);
       } else {
-        // idle / sit / walk / pounce: rich autonomous curiosity + interactive target stealing!
+        // idle / sit / walk / pounce: natural forward focus + curious left-right room scanning!
         if (this.tool === 'laser' && this.laser.active) {
           lookAtPos = this.laser.pos;
-        } else if ((this.action === 'walk' || this.action === 'pounce') && this.targetPos) {
+        } else if (this.action === 'pounce' && this.targetPos) {
           lookAtPos = [this.targetPos[0], this.rugTopY + 0.14, this.targetPos[1]];
+        } else if (this.action === 'walk') {
+          // Real strolling cat: naturally looks AHEAD along path AND gently glances LEFT/RIGHT observing room!
+          const scanWave = Math.sin(this.time * 1.15);
+          const scanYaw = 0.28 * scanWave;
+          if (this.targetPos) {
+            const steer = angleWrap(Math.atan2(this.targetPos[0] - catHeadOrigin[0], this.targetPos[2] - catHeadOrigin[2]) - this.yaw);
+            tgtYaw = Math.max(-yawLim, Math.min(yawLim, steer * 0.50 + scanYaw * 0.65));
+          } else {
+            tgtYaw = Math.max(-yawLim, Math.min(yawLim, scanYaw));
+          }
+          tgtPitch = -0.05 * Math.cos(this.time * 2.3);
+          tgtRoll = tgtYaw * 0.18;
         } else if (this.hoverTimer > 0.15 && this.hoverPos) {
           lookAtPos = this.hoverPos;
         } else {
           this.gazeTimer -= cdt;
           if (this.gazeTimer <= 0) this._pickNextGaze();
-          if (this.gazeMode === 'camera') lookAtPos = camPos || [0.6, 0.55, 1.4];
+          if (this.gazeMode === 'forward') { tgtYaw = 0.0; tgtPitch = -0.02; tgtRoll = 0.03 * Math.sin(this.time * 0.7); }
+          else if (this.gazeMode === 'camera') lookAtPos = camPos || [0.6, 0.55, 1.4];
           else if (this.gazeMode === 'yarn') lookAtPos = this.yarn.pos;
           else if (this.gazeMode === 'bed') lookAtPos = this.catBed;
           else if (this.gazeMode === 'window') lookAtPos = [-1.6, 1.15, -0.4];
           else if (this.gazeMode === 'custom' && this.gazeCustomPos) lookAtPos = this.gazeCustomPos;
-          else if (this.gazeMode === 'left') { tgtYaw = 0.56 + 0.10 * Math.sin(this.time * 0.9); tgtPitch = -0.05; tgtRoll = 0.15; }
-          else if (this.gazeMode === 'right') { tgtYaw = -0.56 + 0.10 * Math.sin(this.time * 0.9); tgtPitch = -0.04; tgtRoll = -0.14; }
-          else { tgtYaw = 0.16 * Math.sin(this.time * 0.8); tgtPitch = 0.24; tgtRoll = 0.06; } // sniff floor
+          else if (this.gazeMode === 'left') { tgtYaw = 0.48 + 0.08 * Math.sin(this.time * 0.9); tgtPitch = -0.04; tgtRoll = 0.13; }
+          else if (this.gazeMode === 'right') { tgtYaw = -0.48 + 0.08 * Math.sin(this.time * 0.9); tgtPitch = -0.04; tgtRoll = -0.13; }
+          else { tgtYaw = 0.14 * Math.sin(this.time * 0.8); tgtPitch = 0.22; tgtRoll = 0.05; } // sniff floor
         }
       }
 
@@ -590,7 +604,7 @@ export class CatSimV3 {
     // Advance glTF AnimationClip clock & evaluate crossfade
     const clip = this.clips[this.clipName];
     if (clip) {
-      const rate = this.action === 'walk' ? Math.max(0.6, this.speed * 3.1) : (this.action === 'pounce' ? Math.max(0.85, this.speed * 2.4) : 1.0);
+      const rate = this.action === 'walk' ? Math.max(0.55, this.speed * 1.45) : (this.action === 'pounce' ? Math.max(0.85, this.speed * 2.4) : 1.0);
       this.clipTime = (this.clipTime + cdt * rate) % Math.max(0.05, clip.duration);
     }
     this.blendTimer = Math.min(1.0, this.blendTimer + cdt / Math.max(0.01, this.blendSec));

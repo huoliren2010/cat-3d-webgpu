@@ -86,7 +86,7 @@ async function boot() {
     catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp,
     furStep, shadow, cat, whisker, eyelid, room, particles, post,
   ] = await Promise.all([
-    loadSceneGLB('assets/hero_cat_v5.glb'),
+    loadSceneGLB('assets/hero_cat_v6.glb'),
     loadSceneGLB('assets/room_v3.glb'),
     loadSceneGLB('assets/yarn_ball_v3.glb').catch(() => null),
     fetchJsonOpt('assets/room_probes.json'),
@@ -296,6 +296,13 @@ async function boot() {
   window.cat3d = {
     setCamera(yaw, pitch, dist) { cam.yaw = cam.tgtYaw = yaw; cam.pitch = cam.tgtPitch = pitch; cam.dist = cam.tgtDist = dist; },
     setAction(act, instant = true) { sim.setAction(act, instant); syncUI(); },
+    clearTarget() { sim.targetPos = null; sim.speed = 0; },
+    setClipTime(sec) {
+      const c = sim.clips[sim.clipName];
+      if (!c) return;
+      sim.clipTime = ((sec % c.duration) + c.duration) % c.duration;
+      sim._evaluateRig(c, 1.0);
+    },
     setGazeTarget(mode, pos = null) { sim.setGazeTarget(mode, pos); },
     setHeadAngles(yaw, pitch = 0, roll = 0) { sim.setHeadAngles(yaw, pitch, roll); },
     clearHeadAngles() { sim.clearHeadAngles(); },
