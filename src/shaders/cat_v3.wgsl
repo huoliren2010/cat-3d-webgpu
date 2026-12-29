@@ -38,8 +38,8 @@ struct CatFrame {
 // Shared 1:1 cat-body cylindrical UV (matches main.js approxCatHit!) so brush paints EXACT spot under cursor!
 // Seam sits cleanly under belly (v=0/1); v=0.5 is dorsal spine; u=0 tail -> u=1 nose.
 fn catRestCylUV(rp : vec3f) -> vec2f {
-  let u = clamp((rp.z + 0.28) / 0.56, 0.02, 0.98);
-  let dy = -(rp.y - 0.20);
+  let u = clamp((rp.z + 0.34) / 0.68, 0.02, 0.98);
+  let dy = -(rp.y - 0.22);
   let ang = select(atan2(rp.x, dy), 0.0, abs(rp.x) < 1e-6 && abs(dy) < 1e-6); // [-PI, PI], 0 at belly, ±PI at spine
   let v = fract((ang + PI) * INV_TWO_PI);
   return vec2f(u, v);
@@ -47,12 +47,12 @@ fn catRestCylUV(rp : vec3f) -> vec2f {
 
 // Anatomical startled-cat fluff silhouette weights: dorsal hackle ridge + bottlebrush tail + cheek/neck ruff!
 fn ruffleZoneBoost(rp : vec3f, faceDist : f32) -> f32 {
-  let dorsal = smoothstep(0.20, 0.30, rp.y) * (1.0 - smoothstep(0.03, 0.12, abs(rp.x))) * (1.0 - faceDist * 0.85);
-  let tailB = (1.0 - smoothstep(-0.20, -0.12, rp.z)) * smoothstep(0.18, 0.30, rp.y);
-  let cheekB = smoothstep(0.10, 0.18, rp.z) * smoothstep(0.21, 0.27, rp.y) * (1.0 - smoothstep(0.34, 0.40, rp.y)) * smoothstep(0.02, 0.055, abs(rp.x));
-  let neckRuff = smoothstep(0.04, 0.14, rp.z) * smoothstep(0.14, 0.24, rp.y) * (1.0 - smoothstep(0.31, 0.36, rp.y));
-  let shoulderB = smoothstep(0.02, 0.12, rp.z) * smoothstep(0.14, 0.26, rp.y) * smoothstep(0.03, 0.08, abs(rp.x));
-  return clamp(0.68 + dorsal * 0.56 + tailB * 0.78 + cheekB * 0.62 + neckRuff * 0.54 + shoulderB * 0.28, 0.50, 1.72);
+  let dorsal = smoothstep(0.22, 0.32, rp.y) * (1.0 - smoothstep(0.03, 0.11, abs(rp.x))) * (1.0 - faceDist * 0.85);
+  let tailB = (1.0 - smoothstep(-0.18, -0.09, rp.z)) * smoothstep(0.20, 0.32, rp.y);
+  let cheekB = smoothstep(0.20, 0.28, rp.z) * smoothstep(0.28, 0.35, rp.y) * (1.0 - smoothstep(0.41, 0.45, rp.y)) * smoothstep(0.02, 0.055, abs(rp.x));
+  let neckRuff = smoothstep(0.14, 0.24, rp.z) * smoothstep(0.18, 0.28, rp.y) * (1.0 - smoothstep(0.34, 0.39, rp.y));
+  let shoulderB = smoothstep(0.08, 0.20, rp.z) * smoothstep(0.16, 0.28, rp.y) * smoothstep(0.03, 0.08, abs(rp.x));
+  return clamp(0.68 + dorsal * 0.56 + tailB * 0.72 + cheekB * 0.58 + neckRuff * 0.48 + shoulderB * 0.26, 0.50, 1.65);
 }
 
 @group(0) @binding(0) var<uniform> F : CatFrame;
@@ -292,25 +292,24 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
   let memRuffle = clamp(max(furMem.b, globalRuffle * 0.92), 0.0, 1.0);
   let memGroom = furMem.a * (1.0 - globalRuffle * 0.75);
 
-  // Anatomical plush coat zones (glTF rest space: +Z nose, +Y up, -Z tail)
-  let faceDist = smoothstep(0.125, 0.195, pos.z) * smoothstep(0.22, 0.29, pos.y);
-  let frontEyeZone = smoothstep(0.175, 0.215, pos.z)
-                   * smoothstep(0.26, 0.31, pos.y)
-                   * (1.0 - smoothstep(0.37, 0.415, pos.y));
-  let chinCrease = smoothstep(0.145, 0.21, pos.z)
-                 * (1.0 - smoothstep(0.22, 0.28, pos.y))
-                 * smoothstep(0.18, 0.23, pos.y);
-  let pawSleek = mix(0.30, 1.0, smoothstep(0.032, 0.105, pos.y));
-  let chestBib = smoothstep(0.08, 0.16, pos.z) * smoothstep(0.12, 0.19, pos.y) * (1.0 - smoothstep(0.24, 0.29, pos.y));
-  let tailPlush = mix(1.0, 1.38, (1.0 - smoothstep(-0.22, -0.14, pos.z)) * smoothstep(0.21, 0.34, pos.y));
-  let earTrans = smoothstep(0.34, 0.42, pos.y) * smoothstep(0.02, 0.055, abs(pos.x))
-               * smoothstep(0.05, 0.11, pos.z) * (1.0 - smoothstep(0.17, 0.21, pos.z));
-  // Exact rest-space almond eye socket masks (measured directly from hero_cat_v4.glb Z-buffer!)
-  // EYE_R (cat right, viewer left): (0.0708, 0.3418, 0.2392); EYE_L (cat left, viewer right): (0.0965, 0.3422, 0.2035)
-  let dEyeR = (pos - vec3f(0.0708, 0.3418, 0.2392)) / vec3f(0.0150, 0.0168, 0.0150);
-  let dEyeL = (pos - vec3f(0.0965, 0.3422, 0.2035)) / vec3f(0.0110, 0.0168, 0.0215);
-  let clearEyeR = 1.0 - smoothstep(0.68, 1.05, length(dEyeR));
-  let clearEyeL = 1.0 - smoothstep(0.68, 1.05, length(dEyeL));
+  // Anatomical plush coat zones matched to hero_cat_v10.glb (Maine Coon CC0 0.48m, +Z nose, +Y up, -Z tail)
+  let faceDist = smoothstep(0.21, 0.29, pos.z) * smoothstep(0.28, 0.35, pos.y);
+  let frontEyeZone = smoothstep(0.275, 0.305, pos.z)
+                   * smoothstep(0.352, 0.370, pos.y)
+                   * (1.0 - smoothstep(0.398, 0.418, pos.y));
+  let chinCrease = smoothstep(0.24, 0.30, pos.z)
+                 * (1.0 - smoothstep(0.30, 0.34, pos.y))
+                 * smoothstep(0.26, 0.30, pos.y);
+  let pawSleek = mix(0.28, 1.0, smoothstep(0.032, 0.105, pos.y));
+  let chestBib = smoothstep(0.14, 0.24, pos.z) * smoothstep(0.15, 0.24, pos.y) * (1.0 - smoothstep(0.30, 0.35, pos.y));
+  let tailPlush = mix(1.0, 1.24, (1.0 - smoothstep(-0.18, -0.09, pos.z)) * smoothstep(0.22, 0.34, pos.y));
+  let earTrans = smoothstep(0.41, 0.47, pos.y) * smoothstep(0.015, 0.045, abs(pos.x))
+               * smoothstep(0.22, 0.28, pos.z) * (1.0 - smoothstep(0.33, 0.36, pos.z));
+  // Exact rest-space almond eye socket masks measured from hero_cat_v10.glb!
+  let dEyeR = (pos - vec3f(-0.0304, 0.3793, 0.3163)) / vec3f(0.0155, 0.0155, 0.0155);
+  let dEyeL = (pos - vec3f( 0.0194, 0.3794, 0.3132)) / vec3f(0.0155, 0.0155, 0.0155);
+  let clearEyeR = 1.0 - smoothstep(0.66, 1.05, length(dEyeR));
+  let clearEyeL = 1.0 - smoothstep(0.66, 1.05, length(dEyeL));
   let eyeShellClear = max(clearEyeR, clearEyeL);
   let faceScale = (1.0 - 0.72 * faceDist) * (1.0 - 0.96 * frontEyeZone) * (1.0 - 0.80 * chinCrease) * (1.0 - 0.96 * eyeShellClear);
   let faceKeep = (1.0 - 0.94 * frontEyeZone) * (1.0 - 0.76 * chinCrease) * (1.0 - 0.96 * eyeShellClear);
@@ -328,9 +327,9 @@ fn evalCatVertex(pos : vec3f, norm : vec3f, uv : vec2f, joints : vec4u, weights 
   let baseLen = max(0.001, F.furParams.y);
   let ruffBoost = ruffleZoneBoost(pos, faceDist);
   let zoneLen = pawSleek * (tailPlush + chestBib * 0.24) * faceScale * texLenScale;
-  // Smooth volumetric puff (capped at 0.023m over 48 shells = 0.48mm max spacing -> ZERO onion rings!)
+  // Smooth volumetric sheen/puff layered softly over sculpted 3D Maine Coon tufts!
   let ruffleScale = 1.0 + memRuffle * 1.15 * ruffBoost - memGroom * 0.18;
-  let furLen = min(0.023, baseLen * zoneLen * effectiveMask * ruffleScale);
+  let furLen = min(0.012, baseLen * zoneLen * effectiveMask * ruffleScale);
 
   if (shellH > 0.001 && furLen > 0.00022) {
     let curve = shellH * shellH;
@@ -530,22 +529,21 @@ fn fsBase(in : VSOut) -> @location(0) vec4f {
   let night = clamp(F.sunDir.w, 0.0, 1.0);
   let golden = clamp(F.probeXP.w, 0.0, 1.0);
 
-  // Exact rest-space dual-eye masks measured from hero_cat_v4.glb Z-buffer (works for BOTH eyes even though
-  // hero_cat_mr.png omitted EYE_L completely and had rough~0.18 on EYE_R!).
-  let pR = in.restPos - vec3f(0.0708, 0.3418, 0.2392);
-  let nR = safeNorm(vec3f(0.55, 0.02, 0.83));
+  // Exact rest-space dual-eye masks measured from hero_cat_v10.glb!
+  let pR = in.restPos - vec3f(-0.0304, 0.3793, 0.3163);
+  let nR = safeNorm(vec3f(-0.34, 0.04, 0.94));
   let tR = safeNorm(cross(vec3f(0.0, 1.0, 0.0), nR));
-  let eyeGeoR = (1.0 - smoothstep(0.62, 0.94, length(pR / vec3f(0.0145, 0.0155, 0.0145)))) * smoothstep(0.10, 0.42, dot(in.restNorm, nR));
+  let eyeGeoR = (1.0 - smoothstep(0.62, 0.94, length(pR / vec3f(0.0155, 0.0155, 0.0155)))) * smoothstep(0.10, 0.42, dot(in.restNorm, nR));
 
-  let pL = in.restPos - vec3f(0.0965, 0.3422, 0.2035);
-  let nL = safeNorm(vec3f(0.92, -0.05, 0.38));
+  let pL = in.restPos - vec3f( 0.0194, 0.3794, 0.3132);
+  let nL = safeNorm(vec3f( 0.34, 0.04, 0.94));
   let tL = safeNorm(cross(vec3f(0.0, 1.0, 0.0), nL));
-  let eyeGeoL = (1.0 - smoothstep(0.62, 0.94, length(pL / vec3f(0.0110, 0.0155, 0.0205)))) * smoothstep(0.10, 0.42, dot(in.restNorm, nL));
+  let eyeGeoL = (1.0 - smoothstep(0.62, 0.94, length(pL / vec3f(0.0155, 0.0155, 0.0155)))) * smoothstep(0.10, 0.42, dot(in.restNorm, nL));
 
   let eyeGeo = max(eyeGeoR, eyeGeoL);
   let isEyeL = step(eyeGeoR, eyeGeoL);
-  let eyeU = clamp(mix(dot(pR, tR) / 0.014, dot(pL, tL) / 0.016, isEyeL), -1.0, 1.0);
-  let eyeV = clamp((in.restPos.y - 0.328) / 0.028, 0.0, 1.0);
+  let eyeU = clamp(mix(dot(pR, tR) / 0.014, dot(pL, tL) / 0.014, isEyeL), -1.0, 1.0);
+  let eyeV = clamp((in.restPos.y - 0.365) / 0.029, 0.0, 1.0);
 
   let albLuma = luma3(albSrgb);
   let isIrisHue = smoothstep(0.025, 0.085, albSrgb.g - albSrgb.b * 0.96) * (1.0 - smoothstep(0.12, 0.24, albSrgb.r - albSrgb.g));

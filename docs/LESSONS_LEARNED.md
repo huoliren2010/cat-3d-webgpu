@@ -280,3 +280,12 @@
 - **治本修复**：全管线 4 个蒙皮着色器统一升级为 DQS（skinDQ 32B/骨，精度 1.65e-8，主导骨符号对齐）；重做后髋枢轴与肩肘权重截止；重写 sit/watch_tv（解锁 -56°~-36°）、eat（headZ 0.269->0.132m）、knead（liftΔ 2.4cm）、sleep（平铺前臂白爪+扩盖闭眼下缘）、belly（翻滚后用显式 world_rot((1,0,0),NEG) 抬头抬胸贴背）、scratch（相对 sh.y 贴板抓挠）与 groom（前上方肘极向）；新增 qa_v9_all12_frames.py 强制生成 12×12 多视角图集+肘部微距+过渡+道具贴合图并逐张目视终审。
 - **回归验证**：Tesla T4 Xorg :99 PRIME 实机 60.5 FPS@1280×720、0 控制台/页面/GPU 错误、144 帧多视角+微距+道具图逐张核验完成，Node 25,000 步含 skinDQ 有限性检查 0 NaN / 0 碰撞。
 - **禁止反模式**：严禁仅靠 UI/道具抽检图发布含骨骼动画的 3D 角色；严禁在 160°+ 翻滚姿态中依赖局部/复合欧拉角顺序猜抬头方向；严禁在俯身动作里用休止坐标 fl_y 计算前爪 IK 目标。
+
+### LL-030 | 2026-12-29 | 单壳扫描模型前胸腋下权重泄漏与 UV 拆分 3D 毛卡焊接减面 + 55 骨原生绑定迁移
+- **影响范围**：cat-3d-webgpu v10.0（build_cat_v10.py / hero_cat_v10.glb / src/sim/cat_sim_v3.js / src/shaders/cat_v3.wgsl）
+- **故障现象**：1) 旧版 shorthair_tabby.glb 抬起前爪洗脸/踩奶时腋下与白胸毛被拉出横跨手臂的翼膜与鼓包前臂，且翻肚皮胸腹出现手风琴折痕；2) 原厂 300k 面 rigged Maine Coon 直接 DECIMATE 出现撕裂裂缝（243k non-manifold），在 Blender 批量写骨骼世界矩阵未按拓扑父先子顺序刷新导致 5 个原厂动作倒置乱飞；3) 入口 JS/WGSL 缺少 ?v= 防缓存参数导致旧版 v7.0 targetPos[2] NaN 切身问题可能残留于用户缓存
+- **根因层**：静态融合雕塑网（shorthair_tabby）前腿直到 y=0.135m 才与胸腔分离，欧氏距离蒙皮+14轮平滑把 z=0.071..0.201（11.9cm）的胸底白毛与肋骨全绑进 FrontUpper；Maine Coon 原始 glTF 因 UV 接缝拆分呈现假非流形；Blender pb.matrix 写入依赖父骨当前 evaluated 世界矩阵
+- **为何漏审**：v9.2 虽换上 DQS，但未针对前腿/胸底交界做截面权重审计与腋下同机位红框特写，也过度放宽了对 groom/belly 轮廓的评分标准；index.html 未给 ES module / WGSL 加版本查询串
+- **治本修复**：1) 切换为 CC0 55 骨专业绑定 maine-coon-cat-rigged.glb（含 clavicle.L/R + 4 段脊柱 + 胸腹锚骨 spine_08 + 原生眼睑/下颌骨 + 2.5° 正向头型），先执行 remove_doubles(0.25mm) 焊接使非流形边 243k->140 再安全减面至 47,999 面/23,313 顶点，并烘焙全骨骼 unit-scale=[1,1,1] 保真 DQS；2) 按父先于子递归+逐骨 view_layer.update() 完整保留原厂 idle/walk/trot/cute，并用 2-Bone IK 与水平背脊修正重烤 sit/watch_tv/stretch/knead/belly/groom/eat/scratch/sleep（共 13 动作）；3) 在 CatSimV3._evaluateRig() 增加全骨骼与 skinDQ finite NaN 防火墙及 restWorldQInv 通用头转轴，在 index.html/main.js 为全部模块与着色器加上 ?v=10 防缓存
+- **回归验证**：Tesla T4 Xorg :99 PRIME 原生 WebGPU 59.3 FPS @ 1280x720，全 13 动作 x 12 帧（156 帧）+ 8 张红框同机位腋下特写 + 眨眼/炸毛/梳毛/2700K 暖夜 + 6 项真实 UI 点击 + 390x844 竖屏全部目视核验，0 console/page/GPU 错误
+- **禁止反模式**：严禁在未焊接 UV 接缝时对毛卡模型直接执行 DECIMATE，严禁在 Blender 循环里不按拓扑顺序且不刷新 view_layer 就批量赋 pb.matrix，严禁仅靠提高软体/DQS 算法去硬扛拓扑融合与权重泄漏的静态雕塑模型，也严禁 ES 模块与 WGSL 生产部署时不带版本防缓存参数

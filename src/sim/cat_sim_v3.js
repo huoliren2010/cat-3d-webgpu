@@ -272,6 +272,21 @@ export class CatSimV3 {
     this.hoverPos = null;
     this.hoverTimer = 0.0;
     this.curWorldQ = this.bones.map(() => [0, 0, 0, 1]);
+    // Compute exact rest world quaternion inverse per bone so head-turn axes work cleanly on ANY glTF rig (55-bone MC or 32-bone)!
+    this.restWorldQ = this.bones.map(() => [0, 0, 0, 1]);
+    for (let i = 0; i < this.bones.length; i++) {
+      const p = this.bones[i].parent;
+      const rq = this.bones[i].rotation;
+      this.restWorldQ[i] = p >= 0 ? qNorm(qMul(this.restWorldQ[p], rq)) : qNorm(rq);
+    }
+    this.restWorldQInv = this.restWorldQ.map((q) => qConj(q));
+    this.boneAlias = {
+      Chest: this.boneIdx.Chest !== undefined ? 'Chest' : (this.boneIdx.chest !== undefined ? 'chest' : null),
+      Neck: this.boneIdx.Neck !== undefined ? 'Neck' : (this.boneIdx.neck2 !== undefined ? 'neck2' : null),
+      Head: this.boneIdx.Head !== undefined ? 'Head' : (this.boneIdx.head !== undefined ? 'head' : null),
+      Ear_L: this.boneIdx.Ear_L !== undefined ? 'Ear_L' : (this.boneIdx['ear.L_01'] !== undefined ? 'ear.L_01' : null),
+      Ear_R: this.boneIdx.Ear_R !== undefined ? 'Ear_R' : (this.boneIdx['ear.R_01'] !== undefined ? 'ear.R_01' : null),
+    };
     this.meowCooldown = 0.0;
     this.greetingHearts = 0.0;
 
@@ -296,6 +311,7 @@ export class CatSimV3 {
     if (name === 'scratch') return this.clips.scratch ? 'scratch' : (this.clips.knead ? 'knead' : 'idle');
     if (name === 'eat') return this.clips.eat ? 'eat' : (this.clips.idle ? 'idle' : Object.keys(this.clips)[0]);
     if (name === 'pounce') return this.clips.trot ? 'trot' : (this.clips.walk ? 'walk' : Object.keys(this.clips)[0]);
+    if (name === 'cute') return this.clips.cute ? 'cute' : 'sit';
     if (name === 'knead') return this.clips.knead ? 'knead' : (this.clips.sit ? 'sit' : 'idle');
     const keys = Object.keys(this.clips);
     return keys[0] || '';
@@ -985,7 +1001,7 @@ export class CatSimV3 {
     // Uses true spring-damper physics + world-axis conjugation so Chest -> Neck -> Head -> Ears turn cleanly!
     this.hoverTimer = Math.max(0, this.hoverTimer - cdt);
     let tgtYaw = 0.0, tgtPitch = 0.0, tgtRoll = 0.0;
-    const catHeadOrigin = [this.pos[0], this.pos[1] + 0.34, this.pos[2]];
+    const catHeadOrigin = [this.pos[0], this.pos[1] + 0.38, this.pos[2]];
 
     if (this.gazeManualAngles) {
       [tgtYaw, tgtPitch, tgtRoll] = this.gazeManualAngles;
@@ -1123,43 +1139,51 @@ export class CatSimV3 {
       }
     }
 
-    // 3. Crossfade smoothly from previous pose
+    // 3. Crossfade smoothly from previous pose (with strict finite guard!)
     for (let i = 0; i < this.bones.length; i++) {
+      const b = this.bones[i];
       if (blendAlpha < 0.999) {
         for (let k = 0; k < 3; k++) {
-          this.curT[i][k] = this.prevPoseT[i][k] + (tgtT[i][k] - this.prevPoseT[i][k]) * blendAlpha;
-          this.curS[i][k] = this.prevPoseS[i][k] + (tgtS[i][k] - this.prevPoseS[i][k]) * blendAlpha;
+          const nt = this.prevPoseT[i][k] + (tgtT[i][k] - this.prevPoseT[i][k]) * blendAlpha;
+          const ns = this.prevPoseS[i][k] + (tgtS[i][k] - this.prevPoseS[i][k]) * blendAlpha;
+          this.curT[i][k] = Number.isFinite(nt) ? nt : b.translation[k];
+          this.curS[i][k] = Number.isFinite(ns) && Math.abs(ns) > 1e-4 ? ns : b.scale[k];
         }
-        this.curQ[i] = qSlerp(this.prevPoseQ[i], tgtQ[i], blendAlpha);
+        const nq = qSlerp(this.prevPoseQ[i], tgtQ[i], blendAlpha);
+        this.curQ[i] = nq.every(Number.isFinite) ? nq : [...b.rotation];
       } else {
-        this.curT[i] = tgtT[i];
-        this.curQ[i] = tgtQ[i];
-        this.curS[i] = tgtS[i];
+        this.curT[i] = tgtT[i].every(Number.isFinite) ? tgtT[i] : [...b.translation];
+        this.curQ[i] = tgtQ[i].every(Number.isFinite) ? tgtQ[i] : [...b.rotation];
+        this.curS[i] = tgtS[i].every(Number.isFinite) ? tgtS[i] : [...b.scale];
       }
     }
 
-    // 4. Additive biological head-turning & ear swivel using EXACT parent-world quaternion conjugation!
-    // Fixes the v4 bug where Neck's diagonal rest axes & Head's local-Y (=nose!) turned yaw into sideways roll!
+    // 4. Universal axis-agnostic biological head-turning & ear swivel using exact parent-world conjugation!
+    // Works identically on BOTH the 32-bone shorthair rig and the 55-bone artist-rigged Maine Coon!
     const refreshWorldQ = () => {
       for (let i = 0; i < this.bones.length; i++) {
         const p = this.bones[i].parent;
-        this.curWorldQ[i] = p >= 0 ? qNorm(qMul(this.curWorldQ[p], this.curQ[i])) : qNorm(this.curQ[i]);
+        const wq = p >= 0 ? qNorm(qMul(this.curWorldQ[p], this.curQ[i])) : qNorm(this.curQ[i]);
+        this.curWorldQ[i] = wq.every(Number.isFinite) ? wq : [...this.restWorldQ[i]];
       }
     };
-    const applyCatSpaceDelta = (bname, yawRad, pitchRad, rollRad, useBoneUp = false) => {
+    const applyCatSpaceDelta = (aliasName, yawRad, pitchRad, rollRad, useBoneUp = false) => {
+      const bname = (this.boneAlias && this.boneAlias[aliasName]) || aliasName;
       const idx = this.boneIdx[bname];
       if (idx === undefined) return;
+      if (!Number.isFinite(yawRad) || !Number.isFinite(pitchRad) || !Number.isFinite(rollRad)) return;
       refreshWorldQ();
       const p = this.bones[idx].parent;
       const qp = p >= 0 ? this.curWorldQ[p] : [0, 0, 0, 1];
       let dqWorld;
       if (useBoneUp) {
-        // Always derive anatomical UP/LEFT/NOSE from Head's exact rest basis (avoid Neck's diagonal local axes!)
-        const hIdx = this.boneIdx.Head !== undefined ? this.boneIdx.Head : idx;
-        const qw = this.curWorldQ[hIdx];
-        const axUp = qToVec(qw, [0, 0, -1]);     // Head anatomical UP (+Y rest)
-        const axLeft = qToVec(qw, [1, 0, 0]);    // Head anatomical LEFT (+X rest)
-        const axFwd = qToVec(qw, [0, 1, 0]);     // Head anatomical NOSE forward (+Z rest)
+        const hName = (this.boneAlias && this.boneAlias.Head) || 'Head';
+        const hIdx = this.boneIdx[hName] !== undefined ? this.boneIdx[hName] : idx;
+        // Delta rotation from rest world frame -> current world frame maps universal cat-local axes (+X=left, +Y=UP, +Z=nose)!
+        const qDelta = qMul(this.curWorldQ[hIdx], this.restWorldQInv[hIdx]);
+        const axUp = qToVec(qDelta, [0, 1, 0]);
+        const axLeft = qToVec(qDelta, [1, 0, 0]);
+        const axFwd = qToVec(qDelta, [0, 0, 1]);
         dqWorld = qMul(
           qFromAxisAngle(axUp[0], axUp[1], axUp[2], yawRad),
           qMul(
@@ -1175,7 +1199,8 @@ export class CatSimV3 {
         );
       }
       const dqLocal = qMul(qConj(qp), qMul(dqWorld, qp));
-      this.curQ[idx] = qNorm(qMul(dqLocal, this.curQ[idx]));
+      const nextQ = qNorm(qMul(dqLocal, this.curQ[idx]));
+      if (nextQ.every(Number.isFinite)) this.curQ[idx] = nextQ;
     };
 
     const curledPose = (this.action === 'belly');
@@ -1191,29 +1216,27 @@ export class CatSimV3 {
     applyCatSpaceDelta('Ear_L', earLeadL, -this.earTwitchL * 0.18, this.earTwitchL * 0.12, curledPose);
     applyCatSpaceDelta('Ear_R', -earLeadR, -this.earTwitchR * 0.18, -this.earTwitchR * 0.12, curledPose);
 
-    // Eyelids are now rendered seamlessly inside cat_v3.wgsl fsBase (skip bone rotation on hidden CatEyelids mesh)
-    if (false && this.boneIdx.Eyelid_L !== undefined) {
-      const lidIdxL = this.boneIdx.Eyelid_L;
-      const lidIdxR = this.boneIdx.Eyelid_R;
-      const bp = this.blinkProgress;
-      // Rotate eyelid shell downward across cornea (+X in local glTF Y-up? Verified during T4 QA!)
-      const dq = qFromAxisAngle(1, 0, 0, bp * 0.95);
-      this.curQ[lidIdxL] = qNorm(qMul(this.curQ[lidIdxL], dq));
-      if (lidIdxR !== undefined) this.curQ[lidIdxR] = qNorm(qMul(this.curQ[lidIdxR], dq));
-      // Gently reveal scale from resting slight tuck if Blender closed via rotation/scale
-      this.curS[lidIdxL] = [1.0, 1.0, 1.0];
-      if (lidIdxR !== undefined) this.curS[lidIdxR] = [1.0, 1.0, 1.0];
-    }
-
     // 5. Compute hierarchical skin matrices & volume-preserving Dual Quaternions (DQS)
+    // Hard anti-NaN firewall: NO non-finite float or zero-length quaternion can EVER reach the GPU!
     for (let i = 0; i < this.bones.length; i++) {
       const b = this.bones[i];
       const localM = m4FromTRS(this.curT[i], this.curQ[i], this.curS[i]);
       if (b.parent >= 0) m4Mul(this.worldMats[b.parent], localM, this.worldMats[i]);
       else this.worldMats[i].set(localM);
+      let wmOk = true;
+      for (let k = 0; k < 16; k++) { if (!Number.isFinite(this.worldMats[i][k])) { wmOk = false; break; } }
+      if (!wmOk) {
+        this.worldMats[i].set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+      }
       const sm = this.skinData.subarray(i * 16, i * 16 + 16);
       m4Mul(this.worldMats[i], this.ibm.subarray(i * 16, i * 16 + 16), sm);
       m4ToDualQuat(sm, this.skinDQ, i * 8);
+      let dqOk = true;
+      for (let k = 0; k < 8; k++) { if (!Number.isFinite(this.skinDQ[i * 8 + k])) { dqOk = false; break; } }
+      if (!dqOk) {
+        this.skinDQ[i*8+0] = 0; this.skinDQ[i*8+1] = 0; this.skinDQ[i*8+2] = 0; this.skinDQ[i*8+3] = 1;
+        this.skinDQ[i*8+4] = 0; this.skinDQ[i*8+5] = 0; this.skinDQ[i*8+6] = 0; this.skinDQ[i*8+7] = 0;
+      }
     }
   }
 }
