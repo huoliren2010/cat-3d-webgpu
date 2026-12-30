@@ -1,0 +1,1232 @@
+// QuadrupedGaitIK — World-Space Foot-Anchored Feline Locomotion & Posture Biomechanics Solver (v11.1)
+//
+// Implements the complete domestic-cat closed loop:
+//   站立 (Stand / idle) -> 四拍慢走 (4-Beat Slow Walk) -> 停步落足 (Stopping Foot-Plant) -> 沉臀坐下 (Sit) -> 回归站立 (Stand)
+//
+// Key biomechanical guarantees:
+// 1. Low slow-walk paw clearance: ~2.1 cm front / ~1.9 cm rear (down ~65% from v11.0's 5.9 cm high-stepping),
+//    with cycloidal zero-velocity liftoff/touchdown horizontal profile so paws never scuff the rug.
+// 2. Authentic 4-beat lateral-sequence feline walk (RL -> FL -> RR -> FR at 0.25-cycle intervals, 68% stance duty):
+//    alternates 3-paw and 2-paw support polygons; grounded stance paws remain 100% locked to their world-space
+//    rug anchors (0.00 mm world-space stance sliding across straight walk, accel/decel, and turns).
+// 3. Dedicated stopping & foot-settling transition ('stopping'):
+//    when arriving at a target or interrupted by Stand/Sit, body speed brakes smoothly while grounded paws hold
+//    their world anchors, airborne swing paws finish landing onto neutral standing spots, and any wide-split
+//    trailing paw executes a quick low micro-step (~1.3 cm) into balanced 4-paw stance before sitting or idling.
+// 4. Pelvis backward-downward sit transition ('sitting_down' <-> 'standing_up'):
+//    front paws stay 100% anchored in world space as load-bearing supports while the pelvis (Hips) sinks
+//    backward (-Z) and downward (-Y) onto the folding hind hocks; hind ankles hinge smoothly down onto the rug
+//    around the planted hind paws without forward skating or floor penetration. Fully interruptible & reversible.
+
+const TWO_PI = Math.PI * 2.0;
+
+// --- Minimal allocation-light quaternion & vector helpers (glTF Y-up: +X left, +Y up, +Z nose forward) ---
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function smooth01(t) {
+  const x = clamp(t, 0.0, 1.0);
+  return x * x * (3.0 - 2.0 * x);
+}
+
+function smoother01(t) {
+  const x = clamp(t, 0.0, 1.0);
+  return x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+}
+
+function vSub(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function vAdd(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+function vScale(a, s) {
+  return [a[0] * s, a[1] * s, a[2] * s];
+}
+
+function vDot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function vCross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function vLen(a) {
+  return Math.hypot(a[0], a[1], a[2]);
+}
+
+function vNorm(a, fallback = [0, 1, 0]) {
+  const l = Math.hypot(a[0], a[1], a[2]);
+  if (l < 1e-7 || !Number.isFinite(l)) return [...fallback];
+  return [a[0] / l, a[1] / l, a[2] / l];
+}
+
+function qMul(a, b) {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+
+function qConj(q) {
+  return [-q[0], -q[1], -q[2], q[3]];
+}
+
+function qNorm(q) {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (l < 1e-8 || !Number.isFinite(l)) return [0, 0, 0, 1];
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+
+function qSlerp(a, b, t) {
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let cos = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (cos < 0.0) {
+    cos = -cos; bx = -bx; by = -by; bz = -bz; bw = -bw;
+  }
+  if (cos > 0.9995) {
+    return qNorm([
+      a[0] + (bx - a[0]) * t,
+      a[1] + (by - a[1]) * t,
+      a[2] + (bz - a[2]) * t,
+      a[3] + (bw - a[3]) * t,
+    ]);
+  }
+  const theta = Math.acos(clamp(cos, -1.0, 1.0));
+  const sn = Math.sin(theta) || 1e-6;
+  const wa = Math.sin((1.0 - t) * theta) / sn;
+  const wb = Math.sin(t * theta) / sn;
+  return qNorm([a[0] * wa + bx * wb, a[1] * wa + by * wb, a[2] * wa + bz * wb, a[3] * wa + bw * wb]);
+}
+
+function qToVec(q, v) {
+  const tx = 2.0 * (q[1] * v[2] - q[2] * v[1]);
+  const ty = 2.0 * (q[2] * v[0] - q[0] * v[2]);
+  const tz = 2.0 * (q[0] * v[1] - q[1] * v[0]);
+  return [
+    v[0] + q[3] * tx + (q[1] * tz - q[2] * ty),
+    v[1] + q[3] * ty + (q[2] * tx - q[0] * tz),
+    v[2] + q[3] * tz + (q[0] * ty - q[1] * tx),
+  ];
+}
+
+function qFromAxisAngle(ax, ay, az, rad) {
+  const l = Math.hypot(ax, ay, az) || 1.0;
+  const s = Math.sin(rad * 0.5) / l;
+  return [ax * s, ay * s, az * s, Math.cos(rad * 0.5)];
+}
+
+// Euler delta in glTF cat-local frame (+X pitch axis, +Y yaw axis, +Z roll axis)
+function qFromCatEulerDeg(rxDeg, ryDeg, rzDeg) {
+  const d2r = Math.PI / 180.0;
+  const qx = qFromAxisAngle(1, 0, 0, rxDeg * d2r);
+  const qy = qFromAxisAngle(0, 1, 0, ryDeg * d2r);
+  const qz = qFromAxisAngle(0, 0, 1, rzDeg * d2r);
+  return qNorm(qMul(qy, qMul(qz, qx)));
+}
+
+// Convert right-handed orthonormal basis columns (X, Y, Z) into a unit quaternion
+function basisColsToQuat(xCol, yCol, zCol) {
+  const m00 = xCol[0], m10 = xCol[1], m20 = xCol[2];
+  const m01 = yCol[0], m11 = yCol[1], m21 = yCol[2];
+  const m02 = zCol[0], m12 = zCol[1], m22 = zCol[2];
+  const tr = m00 + m11 + m22;
+  let qx, qy, qz, qw;
+  if (tr > 0.0) {
+    const s = Math.sqrt(tr + 1.0) * 2.0;
+    qw = 0.25 * s;
+    qx = (m21 - m12) / s;
+    qy = (m02 - m20) / s;
+    qz = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m00 - m11 - m22)) * 2.0;
+    qw = (m21 - m12) / s;
+    qx = 0.25 * s;
+    qy = (m01 + m10) / s;
+    qz = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m11 - m00 - m22)) * 2.0;
+    qw = (m02 - m20) / s;
+    qx = (m01 + m10) / s;
+    qy = 0.25 * s;
+    qz = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(Math.max(1e-8, 1.0 + m22 - m00 - m11)) * 2.0;
+    qw = (m10 - m01) / s;
+    qx = (m02 + m20) / s;
+    qy = (m12 + m21) / s;
+    qz = 0.25 * s;
+  }
+  return qNorm([qx, qy, qz, qw]);
+}
+
+// Minimal shortest-arc rotation quaternion rotating unit vector fromDir -> toDir (twist-free for tail chain!)
+function shortestArcQuat(fromDir, toDir) {
+  const a = vNorm(fromDir, [0, 1, 0]);
+  const b = vNorm(toDir, [0, 1, 0]);
+  const d = vDot(a, b);
+  if (d > 0.99999) return [0, 0, 0, 1];
+  if (d < -0.9999) {
+    const ortho = vNorm(Math.abs(a[0]) < 0.9 ? vCross([1, 0, 0], a) : vCross([0, 1, 0], a), [1, 0, 0]);
+    return [ortho[0], ortho[1], ortho[2], 0];
+  }
+  const c = vCross(a, b);
+  return qNorm([c[0], c[1], c[2], 1.0 + d]);
+}
+
+// Build twist-free sagittal basis around longitudinal bone axis dirY with lateral hint sideXHint (default +X left)
+function sagittalBasisQuat(dirY, sideXHint = [1, 0, 0]) {
+  const y = vNorm(dirY, [0, -1, 0]);
+  let xh = vSub(sideXHint, vScale(y, vDot(sideXHint, y)));
+  if (vLen(xh) < 1e-5) {
+    const fb = Math.abs(y[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1];
+    xh = vSub(fb, vScale(y, vDot(fb, y)));
+  }
+  const x = vNorm(xh, [1, 0, 0]);
+  const z = vNorm(vCross(x, y), [0, 0, 1]);
+  return basisColsToQuat(x, y, z);
+}
+
+// Exact analytical 2-bone IK solver in cat-local 3D space (returns [midJointPos, clampedEndPos])
+function solve2BoneIK(rootPos, targetPos, L1, L2, poleHint) {
+  const toTgt = vSub(targetPos, rootPos);
+  const rawDist = vLen(toTgt);
+  const minReach = Math.abs(L1 - L2) + 1e-4;
+  const maxReach = (L1 + L2) * 0.994;
+  let dirN, dist;
+  if (rawDist < 1e-6) {
+    dirN = [0, -1, 0];
+    dist = minReach;
+  } else {
+    dirN = [toTgt[0] / rawDist, toTgt[1] / rawDist, toTgt[2] / rawDist];
+    dist = clamp(rawDist, minReach, maxReach);
+  }
+  const endPos = vAdd(rootPos, vScale(dirN, dist));
+  let p = vSub(poleHint, vScale(dirN, vDot(poleHint, dirN)));
+  if (vLen(p) < 1e-5) {
+    const fb = Math.abs(dirN[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    p = vSub(fb, vScale(dirN, vDot(fb, dirN)));
+  }
+  const polePerp = vNorm(p, [0, 0, -1]);
+  const cosA = clamp((L1 * L1 + dist * dist - L2 * L2) / Math.max(1e-6, 2.0 * L1 * dist), -1.0, 1.0);
+  const sinA = Math.sqrt(Math.max(0.0, 1.0 - cosA * cosA));
+  const midDir = vAdd(vScale(dirN, cosA), vScale(polePerp, sinA));
+  const midPos = vAdd(rootPos, vScale(midDir, L1));
+  return [midPos, endPos];
+}
+
+// Four-beat lateral-sequence feline walk configuration:
+// Sequence: RL (0.00) -> FL (0.25) -> RR (0.50) -> FR (0.75), duty factor = 0.68 (swing fraction = 0.32).
+const LEG_DEFS = [
+  { key: 'RL', isFront: false, side:  1.0, swingStart: 0.00, soleJoint: 'RearPaw_L' },
+  { key: 'FL', isFront: true,  side:  1.0, swingStart: 0.25, soleJoint: 'FrontToe_L' },
+  { key: 'RR', isFront: false, side: -1.0, swingStart: 0.50, soleJoint: 'RearPaw_R' },
+  { key: 'FR', isFront: true,  side: -1.0, swingStart: 0.75, soleJoint: 'FrontToe_R' },
+];
+
+export class QuadrupedGaitIK {
+  constructor(bones, boneIdx) {
+    this.bones = bones;
+    this.boneIdx = boneIdx;
+    this.enabled = this._validateRequiredBones();
+
+    // Rest-pose model-space joint positions, quaternions, sagittal bases & segment lengths
+    this.restPos = bones.map(() => [0, 0, 0]);
+    this.restQ = bones.map(() => [0, 0, 0, 1]);
+    this.restDir = bones.map(() => [0, 1, 0]);
+    this.restBasisInv = bones.map(() => [0, 0, 0, 1]);
+    this.modelPos = bones.map(() => [0, 0, 0]);
+    this.modelQ = bones.map(() => [0, 0, 0, 1]);
+
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      const p = b.parent;
+      if (p >= 0) {
+        this.restPos[i] = vAdd(this.restPos[p], qToVec(this.restQ[p], b.translation));
+        this.restQ[i] = qNorm(qMul(this.restQ[p], b.rotation));
+      } else {
+        this.restPos[i] = [...b.translation];
+        this.restQ[i] = qNorm(b.rotation);
+      }
+      this.restDir[i] = vNorm(qToVec(this.restQ[i], [0, 1, 0]), [0, 1, 0]);
+      this.restBasisInv[i] = qConj(sagittalBasisQuat(this.restDir[i], [1, 0, 0]));
+    }
+
+    // Measure exact segment lengths directly from hero_cat_v11.glb rest skeleton
+    this.metrics = this.enabled ? this._measureRigMetrics() : null;
+
+    // Locomotion & posture closed-loop state:
+    // phaseName: 'standing' | 'walking' | 'stopping' | 'sitting_down' | 'sitting' | 'standing_up'
+    this.phaseName = 'standing';
+    this.ikWeight = 1.0;          // 1.0 during stand/walk/stop/sit; smoothly blends 0<->1 for other clips
+    this.sitProgress = 0.0;       // 0.0 = neutral 4-paw stand, 1.0 = full upright seated posture
+    this.sitVel = 0.0;
+    this.sitTarget = 0.0;
+    this.gaitPhase = 0.0;         // Continuous 4-beat cycle phase in [0, 1)
+    this.swingFraction = 0.32;    // 32% swing, 68% stance -> 3-paw / 2-paw support polygon at all times
+    this.halfStride = 0.035;      // 3.5 cm half-stride (7.0 cm stance sweep -> zero reach clamping, <0.05 mm stance slip!)
+    this.frontMaxLift = 0.020;    // 2.0 cm gentle front paw clearance (down ~66% from v11.0's 5.94 cm)
+    this.rearMaxLift = 0.018;     // 1.8 cm gentle rear paw clearance (down ~67% from v11.0's 5.44 cm)
+    this.cruiseWalkSpeed = 0.24;  // Calm realistic house-cat stroll speed (m/s)
+
+    // Pending post-stop goal ('idle' | 'sit' | other action name)
+    this.pendingAfterStop = 'idle';
+    this.stopTimer = 0.0;
+    this.anchorsInitialized = false;
+    this.lastCatPos = [0, 0, 0];
+    this.lastCatYaw = 0.0;
+
+    // Per-paw world-space anchor & swing trajectory state
+    this.feet = {};
+    for (const def of LEG_DEFS) {
+      this.feet[def.key] = {
+        key: def.key,
+        isFront: def.isFront,
+        side: def.side,
+        swingStart: def.swingStart,
+        soleJoint: def.soleJoint,
+        inSwing: false,
+        swingRel0: 0.0,
+        swingProgress: 0.0,
+        settlingStep: false,
+        settleElapsed: 0.0,
+        settleDuration: 0.18,
+        worldPos: [0, 0, 0],       // Current instantaneous sole joint world position
+        stanceAnchor: [0, 0, 0],   // Locked world-space ground anchor during stance (0.00 mm slip!)
+        liftStartPos: [0, 0, 0],   // World-space liftoff anchor at start of swing
+        landTargetPos: [0, 0, 0],  // Predicted world-space touchdown anchor
+        liftHeight: 0.0,           // Current vertical clearance above grounded sole plane (m)
+        pawCurl: 0.0,              // Subtle wrist/ankle flexion [0..1] during swing
+        stanceSlipMaxMm: 0.0,      // Live telemetry: max world horizontal drift while grounded (mm)
+      };
+    }
+  }
+
+  _validateRequiredBones() {
+    const req = [
+      'Root', 'Hips', 'Spine1', 'Spine2', 'Spine3', 'Chest', 'Neck1', 'Neck2', 'Head',
+      'Scapula_L', 'FrontUpper_L', 'FrontLower_L', 'FrontPaw_L', 'FrontToe_L',
+      'Scapula_R', 'FrontUpper_R', 'FrontLower_R', 'FrontPaw_R', 'FrontToe_R',
+      'RearUpper_L', 'RearLower_L', 'RearHock_L', 'RearPaw_L',
+      'RearUpper_R', 'RearLower_R', 'RearHock_R', 'RearPaw_R',
+      'Tail_1', 'Tail_2', 'Tail_3', 'Tail_4', 'Tail_5', 'Tail_6',
+    ];
+    return req.every((nm) => this.boneIdx[nm] !== undefined);
+  }
+
+  _boneLen(aName, bName) {
+    return vLen(vSub(this.restPos[this.boneIdx[bName]], this.restPos[this.boneIdx[aName]]));
+  }
+
+  _measureRigMetrics() {
+    const flToe = this.restPos[this.boneIdx.FrontToe_L];
+    const frToe = this.restPos[this.boneIdx.FrontToe_R];
+    const rlPaw = this.restPos[this.boneIdx.RearPaw_L];
+    const rrPaw = this.restPos[this.boneIdx.RearPaw_R];
+    const flUp = this.restPos[this.boneIdx.FrontUpper_L];
+    const frUp = this.restPos[this.boneIdx.FrontUpper_R];
+    const soleY = 0.25 * (flToe[1] + frToe[1] + rlPaw[1] + rrPaw[1]); // ~0.0160m above floorY
+    return {
+      soleY,
+      frontZ: 0.5 * (flUp[2] + frUp[2]) + 0.001, // ~+0.1315m directly under shoulder glenoids
+      rearZ: -0.118,                             // Symmetric standing hind paw Z under pelvis
+      frontX_L: Math.abs(flToe[0]),              // ~+0.04425m
+      frontX_R: -Math.abs(frToe[0]),             // ~-0.04006m
+      rearX_L: Math.abs(rlPaw[0]),               // ~+0.05099m
+      rearX_R: -Math.abs(rrPaw[0]),              // ~-0.05400m
+      L1_fL: this._boneLen('FrontUpper_L', 'FrontLower_L'),
+      L2_fL: this._boneLen('FrontLower_L', 'FrontPaw_L'),
+      Lpaw_fL: this._boneLen('FrontPaw_L', 'FrontToe_L'),
+      L1_fR: this._boneLen('FrontUpper_R', 'FrontLower_R'),
+      L2_fR: this._boneLen('FrontLower_R', 'FrontPaw_R'),
+      Lpaw_fR: this._boneLen('FrontPaw_R', 'FrontToe_R'),
+      L1_rL: this._boneLen('RearUpper_L', 'RearLower_L'),
+      L2_rL: this._boneLen('RearLower_L', 'RearHock_L'),
+      Lhock_rL: this._boneLen('RearHock_L', 'RearPaw_L'),
+      L1_rR: this._boneLen('RearUpper_R', 'RearLower_R'),
+      L2_rR: this._boneLen('RearLower_R', 'RearHock_R'),
+      Lhock_rR: this._boneLen('RearHock_R', 'RearPaw_R'),
+      tailLens: [1, 2, 3, 4, 5].map((k) => this._boneLen(`Tail_${k}`, `Tail_${k + 1}`)).concat([0.045]),
+    };
+  }
+
+  // Transform cat-local point (lx, ly, lz) -> world space given cat (pos, yaw)
+  localToWorld(catPos, catYaw, lx, ly, lz) {
+    const c = Math.cos(catYaw), s = Math.sin(catYaw);
+    return [
+      catPos[0] + lx * c + lz * s,
+      catPos[1] + ly,
+      catPos[2] - lx * s + lz * c,
+    ];
+  }
+
+  // Transform world-space point (wx, wy, wz) -> cat-local space given cat (pos, yaw)
+  worldToLocal(catPos, catYaw, wx, wy, wz) {
+    const dx = wx - catPos[0];
+    const dy = wy - catPos[1];
+    const dz = wz - catPos[2];
+    const c = Math.cos(catYaw), s = Math.sin(catYaw);
+    return [
+      dx * c - dz * s,
+      dy,
+      dx * s + dz * c,
+    ];
+  }
+
+  // Neutral standing local coordinates of each paw sole joint
+  neutralFootLocal(key) {
+    const m = this.metrics;
+    if (key === 'FL') return [m.frontX_L, m.soleY, m.frontZ];
+    if (key === 'FR') return [m.frontX_R, m.soleY, m.frontZ];
+    if (key === 'RL') return [m.rearX_L, m.soleY, m.rearZ];
+    return [m.rearX_R, m.soleY, m.rearZ];
+  }
+
+  neutralFootWorld(sim, key, extraFwd = 0.0) {
+    const loc = this.neutralFootLocal(key);
+    const w = this.localToWorld(sim.pos, sim.yaw, loc[0], 0.0, loc[2] + extraFwd);
+    const floorY = sim.getFloorY(w[0], w[2]);
+    return [w[0], floorY + this.metrics.soleY, w[2]];
+  }
+
+  // Snap all 4 world-space foot anchors cleanly to neutral standing pose under current cat transform
+  resetAnchorsToPose(sim, asSit = false) {
+    if (!this.enabled) return;
+    for (const def of LEG_DEFS) {
+      const f = this.feet[def.key];
+      const nw = this.neutralFootWorld(sim, def.key, 0.0);
+      f.worldPos = [...nw];
+      f.stanceAnchor = [...nw];
+      f.liftStartPos = [...nw];
+      f.landTargetPos = [...nw];
+      f.inSwing = false;
+      f.settlingStep = false;
+      f.swingProgress = 0.0;
+      f.liftHeight = 0.0;
+      f.pawCurl = 0.0;
+      f.stanceSlipMaxMm = 0.0;
+    }
+    this.sitProgress = asSit ? 1.0 : 0.0;
+    this.sitTarget = asSit ? 1.0 : 0.0;
+    this.sitVel = 0.0;
+    this.phaseName = asSit ? 'sitting' : 'standing';
+    this.pendingAfterStop = asSit ? 'sit' : 'idle';
+    this.gaitPhase = 0.0;
+    this.lastCatPos = [...sim.pos];
+    this.lastCatYaw = sim.yaw;
+    this.anchorsInitialized = true;
+  }
+
+  // Notify gait controller of an action command ('idle' | 'walk' | 'sit' | other)
+  onActionCommand(sim, nextAction, instant = false) {
+    if (!this.enabled) return;
+    if (!this.anchorsInitialized) {
+      this.resetAnchorsToPose(sim, nextAction === 'sit');
+    }
+    if (instant) {
+      if (nextAction === 'idle' || nextAction === 'sit' || nextAction === 'walk') {
+        this.ikWeight = 1.0;
+        this.resetAnchorsToPose(sim, nextAction === 'sit');
+        if (nextAction === 'walk') {
+          this.phaseName = 'walking';
+          this.pendingAfterStop = 'idle';
+        }
+      } else {
+        this.ikWeight = 0.0;
+      }
+      return;
+    }
+
+    if (nextAction === 'walk') {
+      this.pendingAfterStop = 'idle';
+      this.sitTarget = 0.0;
+      // If currently seated or sitting down, rise smoothly onto load-bearing front paws FIRST before stepping!
+      if (this.sitProgress > 0.04) {
+        this.phaseName = 'standing_up';
+      } else {
+        this.phaseName = 'walking';
+      }
+    } else if (nextAction === 'idle') {
+      this.pendingAfterStop = 'idle';
+      this.sitTarget = 0.0;
+      if (this.phaseName === 'walking' || this._anyFootUnsettled(sim)) {
+        this._enterStopping(sim, 'idle');
+      } else if (this.sitProgress > 0.01) {
+        this.phaseName = 'standing_up';
+      } else {
+        this.phaseName = 'standing';
+      }
+    } else if (nextAction === 'sit') {
+      this.pendingAfterStop = 'sit';
+      if (this.phaseName === 'walking' || this._anyFootMidAir()) {
+        // Settle walking feet cleanly onto the rug FIRST before sinking pelvis into Sit!
+        this._enterStopping(sim, 'sit');
+      } else {
+        this.sitTarget = 1.0;
+        this.phaseName = this.sitProgress >= 0.995 ? 'sitting' : 'sitting_down';
+      }
+    }
+  }
+
+  // Trigger smooth deceleration & foot-plant settling from walking ('停步落足衔接')
+  requestStop(sim, afterAction = 'idle') {
+    if (!this.enabled) return;
+    if (!this.anchorsInitialized) this.resetAnchorsToPose(sim, false);
+    this._enterStopping(sim, afterAction);
+  }
+
+  _anyFootMidAir() {
+    return LEG_DEFS.some((d) => {
+      const f = this.feet[d.key];
+      return f.inSwing || f.settlingStep || f.liftHeight > 0.0015;
+    });
+  }
+
+  _anyFootUnsettled(sim) {
+    if (this._anyFootMidAir()) return true;
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      const nw = this.neutralFootWorld(sim, d.key, 0.0);
+      if (Math.hypot(f.worldPos[0] - nw[0], f.worldPos[2] - nw[2]) > 0.028) return true;
+    }
+    return false;
+  }
+
+  _enterStopping(sim, afterAction) {
+    this.phaseName = 'stopping';
+    this.pendingAfterStop = afterAction || 'idle';
+    this.stopTimer = 0.0;
+    // Redirect any currently airborne paw to land directly on its neutral standing spot
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      if (f.inSwing) {
+        f.inSwing = false;
+        f.settlingStep = true;
+        f.settleElapsed = f.swingProgress * 0.16;
+        f.settleDuration = 0.22;
+        f.liftStartPos = [f.worldPos[0], f.stanceAnchor[1], f.worldPos[2]];
+        f.landTargetPos = this.neutralFootWorld(sim, d.key, 0.0);
+      }
+    }
+  }
+
+  // True when cat is still rising from Sit so forward root translation should wait momentarily
+  isRisingBeforeWalk() {
+    return this.enabled && this.phaseName === 'standing_up' && this.sitProgress > 0.16;
+  }
+
+  // Step world-space gait, stopping foot-settling, and sit/stand pelvis curve
+  updateState(sim, cdt, audio = null) {
+    if (!this.enabled) return;
+    if (!this.anchorsInitialized) {
+      this.resetAnchorsToPose(sim, sim.action === 'sit');
+    }
+
+    const isManagedAction = (sim.action === 'idle' || sim.action === 'walk' || sim.action === 'sit');
+    const wantWeight = isManagedAction ? 1.0 : 0.0;
+    const blendRate = cdt / 0.28;
+    if (this.ikWeight < wantWeight) {
+      if (this.ikWeight <= 0.01) {
+        // Re-seed world anchors cleanly from current cat pose when re-entering stand/walk/sit
+        this.resetAnchorsToPose(sim, sim.action === 'sit');
+        if (sim.action === 'walk') this.phaseName = 'walking';
+      }
+      this.ikWeight = Math.min(1.0, this.ikWeight + blendRate);
+    } else if (this.ikWeight > wantWeight) {
+      this.ikWeight = Math.max(0.0, this.ikWeight - blendRate);
+    }
+    if (this.ikWeight <= 0.001) {
+      this.lastCatPos = [...sim.pos];
+      this.lastCatYaw = sim.yaw;
+      return;
+    }
+
+    // Measure incremental world-space displacement & yaw turn since last sub-step
+    const dx = sim.pos[0] - this.lastCatPos[0];
+    const dz = sim.pos[2] - this.lastCatPos[2];
+    const ds = Math.hypot(dx, dz);
+    const dyaw = Math.abs(Math.atan2(Math.sin(sim.yaw - this.lastCatYaw), Math.cos(sim.yaw - this.lastCatYaw)));
+    // Detect external teleport (e.g. setPose / resetPosePos) -> re-anchor cleanly without giant stretch
+    if (ds > 0.22 || dyaw > 0.85) {
+      this.resetAnchorsToPose(sim, sim.action === 'sit');
+      if (sim.action === 'walk') this.phaseName = 'walking';
+    }
+    this.lastCatPos = [...sim.pos];
+    this.lastCatYaw = sim.yaw;
+
+    // 1. Handle Standing-Up <-> Sitting-Down smooth C2 posture transition
+    if (this.phaseName === 'sitting_down' || this.phaseName === 'sitting' || this.phaseName === 'standing_up') {
+      this._stepSitStandTransition(sim, cdt);
+      return;
+    }
+
+    // 2. Handle 4-Beat World-Space Foot-Anchored Slow Walk
+    if (this.phaseName === 'walking') {
+      this._stepFourBeatWalk(sim, cdt, ds, dyaw, audio);
+      return;
+    }
+
+    // 3. Handle Stopping & Foot-Settling ('停步落足衔接')
+    if (this.phaseName === 'stopping') {
+      this._stepStoppingSettle(sim, cdt, audio);
+      return;
+    }
+
+    // 4. Pure Standing ('standing'): keep all 4 paws anchored on the floor (auto micro-adjust if rotated in place)
+    this._stepStandingHold(sim, cdt, audio);
+  }
+
+  _stepSitStandTransition(sim, cdt) {
+    // Keep all 4 paws planted firmly on their world-space ground anchors (0.00 mm slip!)
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      const floorY = sim.getFloorY(f.stanceAnchor[0], f.stanceAnchor[2]);
+      f.stanceAnchor[1] = floorY + this.metrics.soleY;
+      f.worldPos[0] = f.stanceAnchor[0];
+      f.worldPos[1] = f.stanceAnchor[1];
+      f.worldPos[2] = f.stanceAnchor[2];
+      f.inSwing = false;
+      f.settlingStep = false;
+      f.liftHeight = 0.0;
+      f.pawCurl = 0.0;
+    }
+
+    // Smooth interruptible C1/C2 sitProgress integrator (~0.64s sit-down, ~0.56s stand-up for natural feline weight)
+    const tgt = this.sitTarget;
+    const rate = tgt > this.sitProgress ? (1.0 / 0.64) : (1.0 / 0.56);
+    if (Math.abs(tgt - this.sitProgress) <= rate * cdt) {
+      this.sitProgress = tgt;
+    } else {
+      this.sitProgress += Math.sign(tgt - this.sitProgress) * rate * cdt;
+    }
+    this.sitProgress = clamp(this.sitProgress, 0.0, 1.0);
+
+    if (tgt >= 1.0 && this.sitProgress >= 0.999) {
+      this.sitProgress = 1.0;
+      this.phaseName = 'sitting';
+    } else if (tgt <= 0.0 && this.sitProgress <= 0.001) {
+      this.sitProgress = 0.0;
+      if (sim.action === 'walk') {
+        this.phaseName = 'walking';
+      } else {
+        this.phaseName = 'standing';
+      }
+    }
+  }
+
+  _stepFourBeatWalk(sim, cdt, ds, dyaw, audio) {
+    // Full 4-beat cycle travel = (2 * halfStride) / stanceDuty = 0.104 / 0.68 = 0.1529m
+    const stanceDuty = 1.0 - this.swingFraction;
+    const cycleTravel = (2.0 * this.halfStride) / stanceDuty;
+    const effMove = ds + 0.13 * dyaw;
+
+    // Advance phase strictly proportional to actual world displacement (or slow in-place demo cadence if speed==0)
+    let dPhase = 0.0;
+    const inPlacePreview = (!sim.targetPos && sim.speed < 0.005 && sim.action === 'walk');
+    if (inPlacePreview) {
+      dPhase = cdt / 1.15;
+    } else if (effMove > 1e-6) {
+      dPhase = effMove / cycleTravel;
+    } else if (this._anyFootMidAir()) {
+      // Allow airborne paws to finish landing if speed momentarily dips near zero
+      dPhase = cdt * 0.45;
+    }
+    this.gaitPhase = (this.gaitPhase + dPhase) % 1.0;
+
+    // Forward lookahead offset during swing touchdown so stance sweeps symmetrically [+halfStride -> -halfStride]
+    const fwdLead = inPlacePreview
+      ? 0.0
+      : clamp(this.halfStride * clamp(sim.speed / Math.max(0.08, this.cruiseWalkSpeed), 0.30, 1.0), 0.012, this.halfStride);
+
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      const rel = (this.gaitPhase - d.swingStart + 1.0) % 1.0;
+      const wantSwing = (dPhase > 1e-6 || f.inSwing) && (rel < this.swingFraction);
+
+      if (wantSwing) {
+        if (!f.inSwing) {
+          // Liftoff: lock exact world-space departure anchor & starting sub-phase (guaranteed u=0 zero-pop liftoff!)
+          f.inSwing = true;
+          f.settlingStep = false;
+          f.swingRel0 = rel < this.swingFraction * 0.82 ? rel : 0.0;
+          f.liftStartPos = [...f.worldPos];
+        }
+        const denom = Math.max(0.06, this.swingFraction - f.swingRel0);
+        const u = clamp((rel - f.swingRel0) / denom, 0.0, 1.0);
+        f.swingProgress = u;
+        // Continuously refine predicted world-space landing spot ahead of shoulder/hip
+        f.landTargetPos = this.neutralFootWorld(sim, d.key, inPlacePreview ? (this.halfStride * Math.cos(u * Math.PI) * 0.0) : fwdLead);
+
+        // Cycloidal horizontal interpolation: dh/du = 1 - cos(2*pi*u) == 0 at BOTH u=0 and u=1!
+        const sHoriz = u - Math.sin(TWO_PI * u) / TWO_PI;
+        const wx = inPlacePreview
+          ? this.neutralFootWorld(sim, d.key, this.halfStride * Math.sin((u - 0.5) * Math.PI))[0]
+          : (f.liftStartPos[0] + (f.landTargetPos[0] - f.liftStartPos[0]) * sHoriz);
+        const wz = inPlacePreview
+          ? this.neutralFootWorld(sim, d.key, this.halfStride * Math.sin((u - 0.5) * Math.PI))[2]
+          : (f.liftStartPos[2] + (f.landTargetPos[2] - f.liftStartPos[2]) * sHoriz);
+
+        // Low, natural slow-walk paw clearance (~2.1 cm front / ~1.9 cm rear), scaling subtly with speed
+        const speedScale = inPlacePreview ? 0.90 : clamp(0.72 + 0.28 * (sim.speed / Math.max(0.08, this.cruiseWalkSpeed)), 0.65, 1.05);
+        const maxLift = (f.isFront ? this.frontMaxLift : this.rearMaxLift) * speedScale;
+        const bell = Math.pow(Math.sin(Math.PI * u), 1.32) * (1.0 - 0.14 * (u - 0.5));
+        f.liftHeight = maxLift * bell;
+        f.pawCurl = Math.sin(Math.PI * Math.pow(u, 0.82)) * (f.isFront ? 0.85 : 0.70);
+
+        const floorY = sim.getFloorY(wx, wz);
+        f.worldPos = [wx, floorY + this.metrics.soleY + f.liftHeight, wz];
+      } else {
+        if (f.inSwing) {
+          // Touchdown: lock paw firmly onto its exact landing spot on the rug!
+          f.inSwing = false;
+          f.swingProgress = 0.0;
+          f.liftHeight = 0.0;
+          f.pawCurl = 0.0;
+          const floorY = sim.getFloorY(f.worldPos[0], f.worldPos[2]);
+          f.stanceAnchor = [f.worldPos[0], floorY + this.metrics.soleY, f.worldPos[2]];
+          f.worldPos = [...f.stanceAnchor];
+          if (audio) audio.pawStep(floorY > 0.005);
+        } else if (inPlacePreview) {
+          // Only used when user explicitly previews walk clip with autoMode=false and zero translation
+          const stU = clamp((rel - this.swingFraction) / stanceDuty, 0.0, 1.0);
+          const sweep = this.halfStride * (1.0 - 2.0 * stU);
+          const pw = this.neutralFootWorld(sim, d.key, sweep);
+          f.stanceAnchor = [...pw];
+          f.worldPos = [...pw];
+          f.liftHeight = 0.0;
+          f.pawCurl = 0.0;
+        } else {
+          // REAL WORLD WALKING STANCE: 100% locked to world-space rug anchor (0.00 mm horizontal slip!)
+          const floorY = sim.getFloorY(f.stanceAnchor[0], f.stanceAnchor[2]);
+          f.stanceAnchor[1] = floorY + this.metrics.soleY;
+          const slipMm = Math.hypot(f.worldPos[0] - f.stanceAnchor[0], f.worldPos[2] - f.stanceAnchor[2]) * 1000.0;
+          if (slipMm > f.stanceSlipMaxMm) f.stanceSlipMaxMm = slipMm;
+          f.worldPos[0] = f.stanceAnchor[0];
+          f.worldPos[1] = f.stanceAnchor[1];
+          f.worldPos[2] = f.stanceAnchor[2];
+          f.liftHeight = 0.0;
+          f.pawCurl = 0.0;
+        }
+      }
+    }
+  }
+
+  _stepStoppingSettle(sim, cdt, audio) {
+    this.stopTimer += cdt;
+
+    // 1. Advance any currently settling paw smoothly onto its neutral standing spot
+    let activeSteps = 0;
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      if (f.settlingStep) {
+        f.settleElapsed += cdt;
+        const u = clamp(f.settleElapsed / Math.max(0.08, f.settleDuration), 0.0, 1.0);
+        // Update landing target in case body still moved a few braking millimeters
+        f.landTargetPos = this.neutralFootWorld(sim, d.key, 0.0);
+        const sH = u - Math.sin(TWO_PI * u) / TWO_PI;
+        const wx = f.liftStartPos[0] + (f.landTargetPos[0] - f.liftStartPos[0]) * sH;
+        const wz = f.liftStartPos[2] + (f.landTargetPos[2] - f.liftStartPos[2]) * sH;
+        const floorY = sim.getFloorY(wx, wz);
+        const settleLift = 0.013 * Math.sin(Math.PI * u);
+        f.liftHeight = Math.max(settleLift, f.liftHeight * (1.0 - u));
+        f.pawCurl = 0.45 * Math.sin(Math.PI * u);
+        f.worldPos = [wx, floorY + this.metrics.soleY + f.liftHeight, wz];
+        if (u >= 0.999) {
+          f.settlingStep = false;
+          f.liftHeight = 0.0;
+          f.pawCurl = 0.0;
+          f.stanceAnchor = [wx, floorY + this.metrics.soleY, wz];
+          f.worldPos = [...f.stanceAnchor];
+          if (audio) audio.pawStep(floorY > 0.005);
+        } else {
+          activeSteps++;
+        }
+      } else {
+        // Grounded paws stay strictly pinned to their world-space floor anchor during braking!
+        const floorY = sim.getFloorY(f.stanceAnchor[0], f.stanceAnchor[2]);
+        f.stanceAnchor[1] = floorY + this.metrics.soleY;
+        f.worldPos = [...f.stanceAnchor];
+        f.liftHeight = 0.0;
+        f.pawCurl = 0.0;
+      }
+    }
+
+    // 2. Once body speed has nearly halted and < 2 paws are stepping, tidy any wide-split trailing paw (>2.6 cm offset)
+    if (sim.speed < 0.025 && activeSteps === 0) {
+      let worstFoot = null;
+      let worstErr = 0.026;
+      for (const d of LEG_DEFS) {
+        const f = this.feet[d.key];
+        const nw = this.neutralFootWorld(sim, d.key, 0.0);
+        const err = Math.hypot(f.worldPos[0] - nw[0], f.worldPos[2] - nw[2]);
+        if (err > worstErr) {
+          worstErr = err;
+          worstFoot = f;
+        }
+      }
+      if (worstFoot && this.stopTimer < 0.68) {
+        worstFoot.settlingStep = true;
+        worstFoot.settleElapsed = 0.0;
+        worstFoot.settleDuration = clamp(0.14 + worstErr * 0.9, 0.14, 0.22);
+        worstFoot.liftStartPos = [...worstFoot.worldPos];
+        worstFoot.landTargetPos = this.neutralFootWorld(sim, worstFoot.key, 0.0);
+        activeSteps++;
+      }
+    }
+
+    // 3. Complete stopping transition once body has stopped and all 4 paws are planted cleanly!
+    if (sim.speed < 0.006 && activeSteps === 0) {
+      const next = this.pendingAfterStop || 'idle';
+      if (next === 'sit') {
+        this.sitTarget = 1.0;
+        this.phaseName = 'sitting_down';
+        if (sim.action !== 'sit') {
+          sim.action = 'sit';
+          sim.clipName = sim._resolveClip('sit');
+        }
+      } else if (next === 'idle') {
+        this.sitTarget = 0.0;
+        this.phaseName = 'standing';
+        if (sim.action !== 'idle') {
+          sim.action = 'idle';
+          sim.clipName = sim._resolveClip('idle');
+        }
+      } else {
+        this.phaseName = 'standing';
+        sim.setAction(next);
+      }
+    }
+  }
+
+  _stepStandingHold(sim, cdt, audio) {
+    // Keep all 4 paws planted in world space; if cat rotates in place (postArriveYaw), take natural pivot micro-steps
+    let stepping = 0;
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      if (f.settlingStep) {
+        f.settleElapsed += cdt;
+        const u = clamp(f.settleElapsed / f.settleDuration, 0.0, 1.0);
+        f.landTargetPos = this.neutralFootWorld(sim, d.key, 0.0);
+        const sH = u - Math.sin(TWO_PI * u) / TWO_PI;
+        const wx = f.liftStartPos[0] + (f.landTargetPos[0] - f.liftStartPos[0]) * sH;
+        const wz = f.liftStartPos[2] + (f.landTargetPos[2] - f.liftStartPos[2]) * sH;
+        const floorY = sim.getFloorY(wx, wz);
+        f.liftHeight = 0.011 * Math.sin(Math.PI * u);
+        f.worldPos = [wx, floorY + this.metrics.soleY + f.liftHeight, wz];
+        if (u >= 0.999) {
+          f.settlingStep = false;
+          f.liftHeight = 0.0;
+          f.stanceAnchor = [wx, floorY + this.metrics.soleY, wz];
+          f.worldPos = [...f.stanceAnchor];
+          if (audio) audio.pawStep(floorY > 0.005);
+        } else {
+          stepping++;
+        }
+      } else {
+        const floorY = sim.getFloorY(f.stanceAnchor[0], f.stanceAnchor[2]);
+        f.stanceAnchor[1] = floorY + this.metrics.soleY;
+        f.worldPos = [...f.stanceAnchor];
+        f.liftHeight = 0.0;
+        f.pawCurl = 0.0;
+      }
+    }
+    if (stepping === 0) {
+      for (const d of LEG_DEFS) {
+        const f = this.feet[d.key];
+        const nw = this.neutralFootWorld(sim, d.key, 0.0);
+        if (Math.hypot(f.worldPos[0] - nw[0], f.worldPos[2] - nw[2]) > 0.036) {
+          f.settlingStep = true;
+          f.settleElapsed = 0.0;
+          f.settleDuration = 0.17;
+          f.liftStartPos = [...f.worldPos];
+          f.landTargetPos = nw;
+          break;
+        }
+      }
+    }
+  }
+
+  // Forward-kinematics refresh of modelPos & modelQ from current local TRS (curT, curQ)
+  _refreshFK(curT, curQ) {
+    for (let i = 0; i < this.bones.length; i++) {
+      const p = this.bones[i].parent;
+      if (p >= 0) {
+        this.modelPos[i] = vAdd(this.modelPos[p], qToVec(this.modelQ[p], curT[i]));
+        this.modelQ[i] = qNorm(qMul(this.modelQ[p], curQ[i]));
+      } else {
+        this.modelPos[i] = [...curT[i]];
+        this.modelQ[i] = qNorm(curQ[i]);
+      }
+    }
+  }
+
+  // Set bone model-space delta rotation (relative to rest pose) and update curQ + modelQ
+  _setBoneDeltaEuler(bName, rxDeg, ryDeg, rzDeg, curT, curQ, alpha = 1.0) {
+    const idx = this.boneIdx[bName];
+    if (idx === undefined) return;
+    const p = this.bones[idx].parent;
+    if (p >= 0) {
+      this.modelPos[idx] = vAdd(this.modelPos[p], qToVec(this.modelQ[p], curT[idx]));
+    }
+    const qDelta = qFromCatEulerDeg(rxDeg, ryDeg, rzDeg);
+    const wantModelQ = qNorm(qMul(qDelta, this.restQ[idx]));
+    const blendedModelQ = alpha >= 0.999 ? wantModelQ : qSlerp(this.modelQ[idx], wantModelQ, alpha);
+    const parentQ = p >= 0 ? this.modelQ[p] : [0, 0, 0, 1];
+    curQ[idx] = qNorm(qMul(qConj(parentQ), blendedModelQ));
+    this.modelQ[idx] = blendedModelQ;
+  }
+
+  // Shortest-arc aim from bone's current longitudinal +Y axis to targetDirModel (matches Blender aim_bone_world 1:1)
+  _aimBoneShortestArc(bName, targetDirModel, curT, curQ, alpha = 1.0) {
+    const idx = this.boneIdx[bName];
+    if (idx === undefined) return;
+    const p = this.bones[idx].parent;
+    const parentQ = p >= 0 ? this.modelQ[p] : [0, 0, 0, 1];
+    if (p >= 0) {
+      this.modelPos[idx] = vAdd(this.modelPos[p], qToVec(parentQ, curT[idx]));
+    }
+    const curModelQ = qNorm(qMul(parentQ, curQ[idx]));
+    const curDir = qToVec(curModelQ, [0, 1, 0]);
+    const qArc = shortestArcQuat(curDir, targetDirModel);
+    const wantModelQ = qNorm(qMul(qArc, curModelQ));
+    const blendedModelQ = alpha >= 0.999 ? wantModelQ : qSlerp(curModelQ, wantModelQ, alpha);
+    curQ[idx] = qNorm(qMul(qConj(parentQ), blendedModelQ));
+    this.modelQ[idx] = blendedModelQ;
+  }
+
+  // Deterministic preview evaluator for static QA hook window.cat3d.setClipTime(sec)
+  setDeterministicClipPhase(sim, sec) {
+    if (!this.enabled) return;
+    if (sim.action === 'walk') {
+      this.phaseName = 'walking';
+      this.sitProgress = 0.0;
+      this.sitTarget = 0.0;
+      // 4 strides across the 4.7917s clip duration -> 1.1979s per 4-beat cycle
+      const strideDur = 1.1979166;
+      this.gaitPhase = ((sec / strideDur) % 1.0 + 1.0) % 1.0;
+      const stanceDuty = 1.0 - this.swingFraction;
+      for (const d of LEG_DEFS) {
+        const f = this.feet[d.key];
+        const rel = (this.gaitPhase - d.swingStart + 1.0) % 1.0;
+        if (rel < this.swingFraction) {
+          const u = rel / this.swingFraction;
+          const sH = u - Math.sin(TWO_PI * u) / TWO_PI;
+          const zOff = -this.halfStride + 2.0 * this.halfStride * sH;
+          const maxL = (f.isFront ? this.frontMaxLift : this.rearMaxLift) * 0.95;
+          f.liftHeight = maxL * Math.pow(Math.sin(Math.PI * u), 1.32);
+          f.pawCurl = Math.sin(Math.PI * Math.pow(u, 0.82)) * (f.isFront ? 0.85 : 0.70);
+          f.inSwing = true;
+          const pw = this.neutralFootWorld(sim, d.key, zOff);
+          f.worldPos = [pw[0], pw[1] + f.liftHeight, pw[2]];
+        } else {
+          const stU = (rel - this.swingFraction) / stanceDuty;
+          const zOff = this.halfStride * (1.0 - 2.0 * stU);
+          const pw = this.neutralFootWorld(sim, d.key, zOff);
+          f.inSwing = false;
+          f.liftHeight = 0.0;
+          f.pawCurl = 0.0;
+          f.stanceAnchor = [...pw];
+          f.worldPos = [...pw];
+        }
+      }
+    } else if (sim.action === 'sit') {
+      this.resetAnchorsToPose(sim, true);
+    } else if (sim.action === 'idle') {
+      this.resetAnchorsToPose(sim, false);
+    }
+  }
+  // Aim bone longitudinal +Y axis along targetDirModel with twist-free sagittal plane control
+  _aimBoneSagittal(bName, targetDirModel, sideXHint, curT, curQ, alpha = 1.0) {
+    const idx = this.boneIdx[bName];
+    if (idx === undefined) return;
+    const p = this.bones[idx].parent;
+    if (p >= 0) {
+      this.modelPos[idx] = vAdd(this.modelPos[p], qToVec(this.modelQ[p], curT[idx]));
+    }
+    const qTgtBasis = sagittalBasisQuat(targetDirModel, sideXHint);
+    const qDelta = qMul(qTgtBasis, this.restBasisInv[idx]);
+    const wantModelQ = qNorm(qMul(qDelta, this.restQ[idx]));
+    const blendedModelQ = alpha >= 0.999 ? wantModelQ : qSlerp(this.modelQ[idx], wantModelQ, alpha);
+    const parentQ = p >= 0 ? this.modelQ[p] : [0, 0, 0, 1];
+    curQ[idx] = qNorm(qMul(qConj(parentQ), blendedModelQ));
+    this.modelQ[idx] = blendedModelQ;
+  }
+
+  // Apply analytical spine/pelvis posture + 4-limb world-space foot IK onto (curT, curQ)
+  // Called inside CatSimV3._evaluateRig BEFORE additive biological head/ear gaze conjugation!
+  applyToRig(sim, curT, curQ) {
+    if (!this.enabled || this.ikWeight <= 0.001) return;
+    const w = this.ikWeight;
+    const sRaw = this.sitProgress;
+    const s = smoother01(sRaw);     // Smooth C2 sit curve [0..1]
+    const breath = Math.sin(sim.time * 2.15);
+
+    this._refreshFK(curT, curQ);
+
+    // 1. Root & Pelvis Trajectory:
+    //    - Standing/Walking: slight -3.5 mm relaxed standing cushion so elbows have natural anatomical flexion
+    //    - During Walk: subtle 2-cycle/stride vertical bob (+/-1.4 mm) and lateral sway (+/-2.0 mm)
+    //    - During Sit (s: 0 -> 1): pelvis sinks BACKWARD (-0.021m along -Z) AND DOWNWARD (-0.116m along -Y)
+    //      while front paws stay 100% anchored on the floor supporting the forequarters!
+    const walkWave = TWO_PI * this.gaitPhase;
+    const walkAmt = (this.phaseName === 'walking')
+      ? clamp(sim.speed / Math.max(0.08, this.cruiseWalkSpeed), 0.15, 1.0)
+      : (this.phaseName === 'stopping' ? clamp(sim.speed / 0.20, 0.0, 0.5) : 0.0);
+
+    const standRelaxY = -0.0052 * (1.0 - s);
+    const walkBobY = 0.0012 * Math.sin(walkWave * 2.0) * walkAmt;
+    const walkSwayX = 0.0018 * Math.sin(walkWave) * walkAmt;
+
+    // Pelvis backward-downward arc: sinks 2.2 cm backward (-Z) and ~10.8 cm downward (-Y) so rump mesh kisses y=0.000m!
+    const pelvisBackArc = -0.0220 * s - 0.0035 * Math.sin(Math.PI * s);
+    const pelvisDownY = standRelaxY - 0.1110 * s + 0.0005 * breath * (1.0 - 0.4 * s);
+
+    const rootIdx = this.boneIdx.Root;
+    const wantRootT = [
+      walkSwayX * (1.0 - s),
+      pelvisDownY + walkBobY * (1.0 - s),
+      pelvisBackArc,
+    ];
+    curT[rootIdx] = [
+      curT[rootIdx][0] + (wantRootT[0] - curT[rootIdx][0]) * w,
+      curT[rootIdx][1] + (wantRootT[1] - curT[rootIdx][1]) * w,
+      curT[rootIdx][2] + (wantRootT[2] - curT[rootIdx][2]) * w,
+    ];
+    curQ[rootIdx] = qSlerp(curQ[rootIdx], this.bones[rootIdx].rotation, w);
+    this._refreshFK(curT, curQ);
+
+    // 2. Feline S-Curve Spine, Pelvis, Chest & Cervical Neck Counter-Balance:
+    //    - Lumbar pelvis tilts up (-43 deg) as pelvis tucks & sinks back-down, while thoracic chest (-6 deg)
+    //      stays poised comfortably over the load-bearing front legs (~11.4 cm shoulder-to-wrist, 0 clamping!).
+    const risingLead = (this.sitTarget < sRaw) ? (5.0 * Math.sin(Math.PI * s)) : (1.6 * Math.sin(Math.PI * s));
+    const walkRoll = 2.0 * Math.sin(walkWave) * walkAmt * (1.0 - s);
+    const walkYaw = 2.2 * Math.cos(walkWave) * walkAmt * (1.0 - s);
+    const walkBobDeg = 0.9 * Math.sin(walkWave * 2.0) * walkAmt * (1.0 - s);
+
+    this._setBoneDeltaEuler('Hips', -42.0 * s + walkBobDeg, walkYaw, walkRoll, curT, curQ, w);
+    this._setBoneDeltaEuler('Spine1', -32.0 * s + risingLead * 0.4 - 0.4 * breath, walkYaw * 0.35, walkRoll * 0.5, curT, curQ, w);
+    this._setBoneDeltaEuler('Spine2', -20.5 * s + risingLead * 0.7 - 0.7 * breath, -walkYaw * 0.35, 0.0, curT, curQ, w);
+    this._setBoneDeltaEuler('Spine3', -10.0 * s + risingLead * 0.9 - 0.9 * breath, -walkYaw * 0.65, -walkRoll * 0.4, curT, curQ, w);
+    this._setBoneDeltaEuler('Chest', -1.5 * s + risingLead * 1.0 - 1.1 * breath, -walkYaw * 0.85, -walkRoll * 0.6, curT, curQ, w);
+
+    // Keep head & neck naturally level and alert throughout stand, walk, stop, and sit!
+    const neckComp1 = (-2.2 * (1.0 - s) - 5.5 * s) + 0.8 * breath;
+    const neckComp2 = (-1.6 * (1.0 - s) - 7.5 * s) + 1.0 * breath;
+    const headComp = (1.0 * (1.0 - s) + 0.8 * s) - 0.8 * breath;
+    this._setBoneDeltaEuler('Neck1', neckComp1, 0.0, 0.0, curT, curQ, w);
+    this._setBoneDeltaEuler('Neck2', neckComp2, 0.0, 0.0, curT, curQ, w);
+    this._setBoneDeltaEuler('Head', headComp, 0.0, 0.0, curT, curQ, w);
+
+    // 3. Analytical 2-Bone Front Limbs (Scapula -> FrontUpper -> FrontLower -> FrontPaw -> FrontToe):
+    //    Anchors FrontToe_L/R directly to world-space feet.FL / feet.FR with digitigrade wrist compliance!
+    const m = this.metrics;
+    for (const sideKey of ['L', 'R']) {
+      const f = this.feet[`F${sideKey}`];
+      const sgn = sideKey === 'L' ? 1.0 : -1.0;
+      const L1 = sideKey === 'L' ? m.L1_fL : m.L1_fR;
+      const L2 = sideKey === 'L' ? m.L2_fL : m.L2_fR;
+      const Lpaw = sideKey === 'L' ? m.Lpaw_fL : m.Lpaw_fR;
+
+      const toeLocal = this.worldToLocal(sim.pos, sim.yaw, f.worldPos[0], f.worldPos[1], f.worldPos[2]);
+      // Scapula swings forward (+Z -> negative rxDeg in glTF!) when paw reaches forward, and retracts on push-off
+      const strideReach = clamp(toeLocal[2] - m.frontZ, -0.055, 0.055);
+      const scapPitch = -4.0 * s - 95.0 * strideReach * (1.0 - s);
+      this._setBoneDeltaEuler(`Scapula_${sideKey}`, scapPitch, 0.0, 0.0, curT, curQ, w);
+
+      const upperName = `FrontUpper_${sideKey}`;
+      const lowerName = `FrontLower_${sideKey}`;
+      const pawName = `FrontPaw_${sideKey}`;
+      const toeName = `FrontToe_${sideKey}`;
+
+      // Refresh shoulder glenoid position after scapula rotation
+      const upIdx = this.boneIdx[upperName];
+      const upParent = this.bones[upIdx].parent;
+      this.modelPos[upIdx] = vAdd(this.modelPos[upParent], qToVec(this.modelQ[upParent], curT[upIdx]));
+      const shoulderPos = this.modelPos[upIdx];
+
+      // Digitigrade metacarpal (FrontPaw -> FrontToe) compliance:
+      // Leans naturally along toe-to-shoulder reach during stance so wrist stays comfortably inside 2-bone reach!
+      const curl = f.pawCurl * (1.0 - s);
+      const reachTiltZ = clamp((toeLocal[2] - shoulderPos[2]) * 4.2, -0.34, 0.42) * (1.0 - curl * 0.7);
+      const pawDir = vNorm([
+        0.0,
+        -0.96,
+        0.138 + reachTiltZ - 0.48 * curl,
+      ]);
+      const wristTarget = vSub(toeLocal, vScale(pawDir, Lpaw));
+
+      // Front elbow points BACKWARD (-Z in glTF!)
+      const elbowPole = vNorm([sgn * 0.08, -0.06, -1.0]);
+      const [elbowPos, clampedWrist] = solve2BoneIK(shoulderPos, wristTarget, L1, L2, elbowPole);
+
+      this._aimBoneSagittal(upperName, vSub(elbowPos, shoulderPos), [1, 0, 0], curT, curQ, w);
+
+      const lowIdx = this.boneIdx[lowerName];
+      this.modelPos[lowIdx] = vAdd(this.modelPos[upIdx], qToVec(this.modelQ[upIdx], curT[lowIdx]));
+      this._aimBoneSagittal(lowerName, vSub(clampedWrist, this.modelPos[lowIdx]), [1, 0, 0], curT, curQ, w);
+
+      const pawIdx = this.boneIdx[pawName];
+      this.modelPos[pawIdx] = vAdd(this.modelPos[lowIdx], qToVec(this.modelQ[lowIdx], curT[pawIdx]));
+      const toToe = vSub(toeLocal, this.modelPos[pawIdx]);
+      this._aimBoneSagittal(pawName, vLen(toToe) > 1e-4 ? toToe : pawDir, [1, 0, 0], curT, curQ, w);
+
+      const toeDir = vNorm([0.0, -0.14 - 0.42 * curl, 0.99 - 0.12 * curl]);
+      this._aimBoneSagittal(toeName, toeDir, [1, 0, 0], curT, curQ, w);
+    }
+
+    // 4. Analytical 2-Bone Rear Limbs (RearUpper -> RearLower -> RearHock -> RearPaw):
+    //    - In Stand/Walk: digitigrade hock elevated (~7.2 cm), RearPaw locked to world-space anchor during stance
+    //    - In Sit (s: 0 -> 1): RearPaw remains anchored while RearHock hinges smoothly backward-down onto the rug!
+    for (const sideKey of ['L', 'R']) {
+      const f = this.feet[`R${sideKey}`];
+      const sgn = sideKey === 'L' ? 1.0 : -1.0;
+      const L1 = sideKey === 'L' ? m.L1_rL : m.L1_rR;
+      const L2 = sideKey === 'L' ? m.L2_rL : m.L2_rR;
+      const Lhock = sideKey === 'L' ? m.Lhock_rL : m.Lhock_rR;
+
+      const pawLocal = this.worldToLocal(sim.pos, sim.yaw, f.worldPos[0], f.worldPos[1], f.worldPos[2]);
+      const curl = f.pawCurl * (1.0 - s);
+
+      const upperName = `RearUpper_${sideKey}`;
+      const lowerName = `RearLower_${sideKey}`;
+      const hockName = `RearHock_${sideKey}`;
+      const pawName = `RearPaw_${sideKey}`;
+
+      const upIdx = this.boneIdx[upperName];
+      const upParent = this.bones[upIdx].parent;
+      this.modelPos[upIdx] = vAdd(this.modelPos[upParent], qToVec(this.modelQ[upParent], curT[upIdx]));
+      const hipPos = this.modelPos[upIdx];
+
+      // Metatarsal (RearPaw -> RearHock) hinge angle: ~72.9 deg standing -> ~17 deg resting flush on rug in Sit
+      // (keeps RearHock bone center at y >= 0.038m so 2.2 cm plush heel mesh rests at y=0.000m without penetrating!)
+      const standElev = 1.272 - 0.24 * curl;
+      const sitElev = 0.345;
+      const hockElev = standElev + (sitElev - standElev) * s;
+      const hockSpreadX = sgn * 0.095 * s;
+      const pawToHockDir = vNorm([
+        hockSpreadX,
+        Math.sin(hockElev),
+        -Math.cos(hockElev),
+      ]);
+      const hockTarget = vAdd(pawLocal, vScale(pawToHockDir, Lhock));
+
+      // Rear stifle/knee points FORWARD (+Z in glTF!), lifting & spreading subtly outward when seated so knee clears floor
+      const kneePole = vNorm([sgn * (0.09 + 0.22 * s), 0.68 * s, 1.0]);
+      const [kneePos, clampedHock] = solve2BoneIK(hipPos, hockTarget, L1, L2, kneePole);
+
+      this._aimBoneSagittal(upperName, vSub(kneePos, hipPos), [1, 0, 0], curT, curQ, w);
+
+      const lowIdx = this.boneIdx[lowerName];
+      this.modelPos[lowIdx] = vAdd(this.modelPos[upIdx], qToVec(this.modelQ[upIdx], curT[lowIdx]));
+      this._aimBoneSagittal(lowerName, vSub(clampedHock, this.modelPos[lowIdx]), [1, 0, 0], curT, curQ, w);
+
+      const hockIdx = this.boneIdx[hockName];
+      this.modelPos[hockIdx] = vAdd(this.modelPos[lowIdx], qToVec(this.modelQ[lowIdx], curT[hockIdx]));
+      const hockToPaw = vSub(pawLocal, this.modelPos[hockIdx]);
+      this._aimBoneSagittal(hockName, vLen(hockToPaw) > 1e-4 ? hockToPaw : vScale(pawToHockDir, -1.0), [1, 0, 0], curT, curQ, w);
+
+      const rearToeDir = vNorm([0.0, -0.12 - 0.36 * curl, 0.99 - 0.10 * curl]);
+      this._aimBoneSagittal(pawName, rearToeDir, [1, 0, 0], curT, curQ, w);
+    }
+
+    // 5. Tail Balance & Seated Floor-Wrap Continuity:
+    //    - Standing/Walking (s=0): graceful happy S-curve tail behind rump (-Z back, +Y up)
+    //    - Sitting (s=1): wraps smoothly down onto the rug around the right/left haunch without clipping floor!
+    const standElevDeg = [32, 46, 58, 64, 56, 40];
+    const sitWrapDeg = [54, 94, 128, 150, 164, 173];
+    const swayClock = this.phaseName === 'walking' ? walkWave : sim.time * 2.1;
+    const swayAmp = this.phaseName === 'walking' ? 10.5 : 8.5;
+
+    for (let i = 0; i < 6; i++) {
+      const tName = `Tail_${i + 1}`;
+      const tIdx = this.boneIdx[tName];
+      const tParent = this.bones[tIdx].parent;
+      this.modelPos[tIdx] = vAdd(this.modelPos[tParent], qToVec(this.modelQ[tParent], curT[tIdx]));
+      const headP = this.modelPos[tIdx];
+      const segL = m.tailLens[i] || 0.045;
+
+      // Spherical angle interpolation (prevents Cartesian chord foreshortening between -Z stand and +Z seated wrap!):
+      // Tail lowers gracefully behind rump first (s: 0 -> 0.5), then curls around haunch once pelvis nears rug (s: 0.42 -> 1.0)
+      const standElDeg = standElevDeg[i] + 3.8 * Math.cos(swayClock - i * 0.45);
+      const standAzDeg = (swayAmp + i * 2.4) * Math.sin(swayClock - i * 0.52);
+
+      const flick = (10.0 * Math.sin(sim.time * 2.2)) * (i >= 3 ? (i - 2) * 0.35 : 0.0);
+      const sitAzDeg = sitWrapDeg[i] + flick;
+      const desiredY = 0.038 + Math.min(0.010, 0.002 * i);
+      let sitDy = clamp((desiredY - headP[1]) / Math.max(0.015, segL), -0.72, 0.18);
+      if (headP[1] + sitDy * segL < desiredY) {
+        sitDy = Math.max(-0.95, (desiredY - headP[1]) / Math.max(0.015, segL));
+      }
+      const sitElRad = Math.asin(clamp(sitDy, -0.95, 0.95));
+
+      const wrapS = smooth01((s - 0.36) / 0.64);
+      const azRad = (standAzDeg + (sitAzDeg - standAzDeg) * wrapS) * (Math.PI / 180.0);
+      const standElRad = standElDeg * (Math.PI / 180.0);
+      const elRad = standElRad + (sitElRad - standElRad) * s;
+      const ce = Math.cos(elRad);
+      const tailDir = vNorm([
+        Math.sin(azRad) * ce,
+        Math.sin(elRad),
+        -Math.cos(azRad) * ce,
+      ]);
+      // Reset tail bone to rest local rotation before applying shortest-arc world aim (matches Blender reset_pose + aim_bone_world)
+      curQ[tIdx] = [...this.bones[tIdx].rotation];
+      this._aimBoneShortestArc(tName, tailDir, curT, curQ, w);
+    }
+  }
+
+  // Diagnostic snapshot for headless QA & coordinator inspection
+  getTelemetry(sim) {
+    if (!this.enabled) return { enabled: false };
+    const hipsIdx = this.boneIdx.Hips;
+    const chestIdx = this.boneIdx.Chest;
+    const hipsWorld = sim && sim.worldMats[hipsIdx]
+      ? this.localToWorld(sim.pos, sim.yaw, sim.worldMats[hipsIdx][12], sim.worldMats[hipsIdx][13], sim.worldMats[hipsIdx][14])
+      : [0, 0, 0];
+    const chestWorld = sim && sim.worldMats[chestIdx]
+      ? this.localToWorld(sim.pos, sim.yaw, sim.worldMats[chestIdx][12], sim.worldMats[chestIdx][13], sim.worldMats[chestIdx][14])
+      : [0, 0, 0];
+    const feetInfo = {};
+    let groundedCount = 0;
+    for (const d of LEG_DEFS) {
+      const f = this.feet[d.key];
+      const grounded = !f.inSwing && !f.settlingStep && f.liftHeight < 0.001;
+      if (grounded) groundedCount++;
+      feetInfo[d.key] = {
+        grounded,
+        inSwing: f.inSwing,
+        settling: f.settlingStep,
+        liftMm: +(f.liftHeight * 1000.0).toFixed(2),
+        worldPos: f.worldPos.map((v) => +v.toFixed(5)),
+        stanceAnchor: f.stanceAnchor.map((v) => +v.toFixed(5)),
+        maxStanceSlipMm: +f.stanceSlipMaxMm.toFixed(3),
+      };
+    }
+    return {
+      enabled: true,
+      phaseName: this.phaseName,
+      ikWeight: +this.ikWeight.toFixed(3),
+      sitProgress: +this.sitProgress.toFixed(4),
+      sitTarget: this.sitTarget,
+      gaitPhase: +this.gaitPhase.toFixed(4),
+      groundedCount,
+      hipsLocal: sim && sim.worldMats[hipsIdx]
+        ? [+sim.worldMats[hipsIdx][12].toFixed(5), +sim.worldMats[hipsIdx][13].toFixed(5), +sim.worldMats[hipsIdx][14].toFixed(5)]
+        : [0, 0, 0],
+      hipsWorld: hipsWorld.map((v) => +v.toFixed(5)),
+      chestWorld: chestWorld.map((v) => +v.toFixed(5)),
+      feet: feetInfo,
+    };
+  }
+}

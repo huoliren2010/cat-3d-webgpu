@@ -134,10 +134,115 @@ async function boot() {
   const angleWrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
   // Warm cozy default hero framing showing cat + sunlit window + sofa + lamp + cat bed + bowls + rug!
-  const cam = { yaw: 0.42, pitch: 0.20, dist: 1.78, tgtYaw: 0.42, tgtPitch: 0.20, tgtDist: 1.78 };
+  // Also supports locked world-space side-profile camera ('fixed-side', via ?cam=side or key 'C')
+  // where camera pos/tgt remain 100% stationary in world space to inspect paw ground-lock & pelvis sink!
+  const cam = {
+    yaw: 0.42, pitch: 0.20, dist: 1.78,
+    tgtYaw: 0.42, tgtPitch: 0.20, tgtDist: 1.78,
+    mode: 'default', // 'default' | 'fixed-side' | 'follow-side'
+    fixedPos: null,
+    fixedTgt: null,
+  };
   let camOffY = 0.30, camOffZ = 0.0;
+  let simPaused = false; // Optional manual-clock freeze for frame-exact headless side-view capture
   let draggingOrbit = false, draggingFur = false, activePointerId = null, lastX = 0, lastY = 0, lastUV = [0.5, 0.5];
   let movedDist = 0;
+
+  // Score whether a candidate camera position & sightline to target is clear of room furniture (coffee table, etc.)
+  function scoreSideCameraClearance(camP, tgtP) {
+    let penalty = 0;
+    if (camP[0] < -1.42 || camP[0] > 1.45 || camP[2] < -1.22 || camP[2] > 1.65) penalty += 50;
+    const boxes = [
+      { box: sim.tableBox, pad: 0.16, topY: 0.52 },
+      { box: sim.tvConsoleBox, pad: 0.14, topY: 0.65 },
+      { box: sim.scratcherBox, pad: 0.08, topY: 0.22 },
+    ];
+    // Sample 8 points along camera-to-cat sightline (from camera up to 78% toward cat)
+    for (let k = 0; k <= 7; k++) {
+      const u = (k / 7) * 0.78;
+      const sx = camP[0] + (tgtP[0] - camP[0]) * u;
+      const sy = camP[1] + (tgtP[1] - camP[1]) * u;
+      const sz = camP[2] + (tgtP[2] - camP[2]) * u;
+      for (const { box, pad, topY } of boxes) {
+        if (sy < topY && sx > box.minX - pad && sx < box.maxX + pad && sz > box.minZ - pad && sz < box.maxZ + pad) {
+          penalty += (k === 0 ? 100 : 30);
+        }
+      }
+      // Also avoid putting low side camera directly behind the cat bed rim
+      if (k <= 2 && Math.hypot(sx - sim.catBed[0], sz - sim.catBed[2]) < sim.catBedOuterR + 0.08 && sy < 0.24) {
+        penalty += 18;
+      }
+    }
+    return penalty;
+  }
+
+  // Compute a stationary world-space side-profile camera perpendicular to a walking corridor,
+  // automatically selecting the unobstructed side (free of coffee table / furniture occlusion) unless forced!
+  function lockFixedSideCamera(opts = {}) {
+    const headingYaw = typeof opts.headingYaw === 'number' ? opts.headingYaw : sim.yaw;
+    const lead = typeof opts.forwardLead === 'number' ? opts.forwardLead : 0.18;
+    const cx = typeof opts.x === 'number' ? opts.x : (sim.pos[0] + Math.sin(headingYaw) * lead);
+    const cz = typeof opts.z === 'number' ? opts.z : (sim.pos[2] + Math.cos(headingYaw) * lead);
+    const cy = (typeof opts.y === 'number' ? opts.y : sim.getFloorY(cx, cz)) + (typeof opts.targetHeight === 'number' ? opts.targetHeight : 0.185);
+    const dist = typeof opts.dist === 'number' ? opts.dist : 1.08;
+    const pitch = typeof opts.pitch === 'number' ? opts.pitch : 0.055;
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const tgt = [cx, cy, cz];
+
+    const buildCand = (sgn) => {
+      const syaw = headingYaw + sgn * (Math.PI * 0.5);
+      const pos = [
+        Math.max(-2.58, Math.min(2.86, cx + Math.sin(syaw) * cp * dist)),
+        Math.max(0.08, cy + sp * dist + 0.02),
+        Math.max(-1.96, Math.min(2.64, cz + Math.cos(syaw) * cp * dist)),
+      ];
+      return { syaw, pos, pen: scoreSideCameraClearance(pos, tgt) };
+    };
+
+    let chosen;
+    if (opts.side === 'left') {
+      chosen = buildCand(-1.0);
+    } else if (opts.side === 'right') {
+      chosen = buildCand(1.0);
+    } else {
+      const cRight = buildCand(1.0);
+      const cLeft = buildCand(-1.0);
+      chosen = cLeft.pen < cRight.pen ? cLeft : cRight;
+    }
+
+    cam.mode = 'fixed-side';
+    cam.fixedTgt = tgt;
+    cam.fixedPos = chosen.pos;
+    cam.yaw = cam.tgtYaw = chosen.syaw;
+    cam.pitch = cam.tgtPitch = pitch;
+    cam.dist = cam.tgtDist = dist;
+  }
+
+  function setCameraMode(mode = 'default', opts = {}) {
+    if (mode === 'fixed-side' || mode === 'side') {
+      lockFixedSideCamera(opts);
+    } else if (mode === 'follow-side') {
+      cam.mode = 'follow-side';
+      cam.fixedPos = null;
+      cam.fixedTgt = null;
+      const sideYaw = sim.yaw + Math.PI * 0.5;
+      cam.yaw = cam.tgtYaw = sideYaw;
+      cam.pitch = cam.tgtPitch = typeof opts.pitch === 'number' ? opts.pitch : 0.06;
+      cam.dist = cam.tgtDist = typeof opts.dist === 'number' ? opts.dist : 1.12;
+    } else {
+      cam.mode = 'default';
+      cam.fixedPos = null;
+      cam.fixedTgt = null;
+      cam.tgtYaw = typeof opts.yaw === 'number' ? opts.yaw : 0.42;
+      cam.tgtPitch = typeof opts.pitch === 'number' ? opts.pitch : 0.20;
+      cam.tgtDist = typeof opts.dist === 'number' ? opts.dist : 1.78;
+      if (opts.instant) {
+        cam.yaw = cam.tgtYaw;
+        cam.pitch = cam.tgtPitch;
+        cam.dist = cam.tgtDist;
+      }
+    }
+  }
 
   let toastTimer = null;
   const toastEl = document.getElementById('toastPill');
@@ -153,7 +258,25 @@ async function boot() {
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
   };
 
+  // Honor URL query camera preset (?cam=side | ?cam=fixed-side | ?cam=follow-side) & ?auto=0 for manual testing
+  const urlParams = new URLSearchParams(window.location.search);
+  if (urlParams.get('auto') === '0') {
+    sim.autoMode = false;
+  }
+  const initCamParam = urlParams.get('cam');
+  if (initCamParam === 'side' || initCamParam === 'fixed-side') {
+    lockFixedSideCamera();
+  } else if (initCamParam === 'follow-side') {
+    setCameraMode('follow-side');
+  }
+
   function getCamPos() {
+    if (cam.mode === 'fixed-side' && cam.fixedPos && cam.fixedTgt) {
+      return { pos: [...cam.fixedPos], tgt: [...cam.fixedTgt] };
+    }
+    if (cam.mode === 'follow-side') {
+      cam.tgtYaw = sim.yaw + Math.PI * 0.5;
+    }
     const tgt = [sim.pos[0], sim.pos[1] + camOffY, sim.pos[2] + camOffZ];
     const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
     const pos = [
@@ -217,6 +340,11 @@ async function boot() {
     const ray = renderer.screenRay(nx, ny);
 
     if (draggingOrbit) {
+      if (cam.mode === 'fixed-side' || cam.mode === 'follow-side') {
+        cam.mode = 'default';
+        cam.fixedPos = null;
+        cam.fixedTgt = null;
+      }
       cam.tgtYaw -= dx * 0.0072;
       cam.tgtPitch = Math.max(-0.04, Math.min(1.02, cam.tgtPitch + dy * 0.006));
       return;
@@ -425,6 +553,18 @@ async function boot() {
     };
   };
 
+  const triggerStopWalk = () => {
+    audio.unlock();
+    clearToast();
+    exitLaserMode();
+    sim.stopWalk('idle');
+    syncUI();
+  };
+  const btnStopEl = document.getElementById('btnStop');
+  if (btnStopEl) {
+    btnStopEl.addEventListener('click', triggerStopWalk);
+  }
+
   document.getElementById('btnBed').addEventListener('click', () => { audio.unlock(); exitLaserMode(); sim.napInBed(); audio.meow(540, 0.28, 0.06); showToast(`${cloud.data.name}准备回猫窝小睡啦`); });
   document.getElementById('btnFeed').addEventListener('click', triggerFeed);
   document.getElementById('btnWater').addEventListener('click', triggerWater);
@@ -517,7 +657,7 @@ async function boot() {
     btnAudio.classList.toggle('active', !audio.enabled);
   });
   document.getElementById('btnResetFur').addEventListener('click', () => { clearToast(); renderer.resetFur(); });
-  document.getElementById('btnResetCam').addEventListener('click', () => { clearToast(); cam.tgtYaw = 0.42; cam.tgtPitch = 0.20; cam.tgtDist = 1.78; });
+  document.getElementById('btnResetCam').addEventListener('click', () => { clearToast(); setCameraMode('default'); });
 
   window.addEventListener('resize', () => renderer.resize(window.innerWidth, window.innerHeight));
   window.addEventListener('keydown', (e) => {
@@ -530,6 +670,16 @@ async function boot() {
     if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'n' || e.key === 'N') applyMood(renderer.mood + 1);
     else if (e.key === 'm' || e.key === 'M') btnAudio.click();
+    else if (e.key === 's' || e.key === 'S' || e.key === ' ') { e.preventDefault(); triggerStopWalk(); }
+    else if (e.key === 'c' || e.key === 'C') {
+      if (cam.mode === 'default') {
+        lockFixedSideCamera();
+        showToast('已切换：固定侧视镜头（按 C 返回默认镜头）');
+      } else {
+        setCameraMode('default');
+        showToast('已恢复：默认客厅镜头');
+      }
+    }
     else if (e.key === '1') { audio.unlock(); clearToast(); sim.setAction('idle'); syncUI(); }
     else if (e.key === '2') { audio.unlock(); clearToast(); sim.setAction('walk'); syncUI(); }
     else if (e.key === '3') { audio.unlock(); clearToast(); sim.setAction('sit'); syncUI(); }
@@ -563,12 +713,18 @@ async function boot() {
   const purrDot = document.getElementById('purrDot');
   const hintBar = document.getElementById('hintBar');
   const labels = {
-    idle: '放松发呆', walk: '散步溜达', sit: '乖巧坐姿', stretch: '伸懒腰',
+    idle: '放松站立', walk: '四拍慢走', sit: '乖巧坐姿', stretch: '伸懒腰',
     belly: '翻肚皮求挠', groom: '舔爪洗脸', knead: '幸福踩奶', sleep: '呼噜熟睡', pounce: '追击猎物',
     eat: '香香干饭', drink: '咕嘟喝水', scratch: '抓板磨爪', watch_tv: '陪看电视',
   };
+  const locoPhaseLabels = {
+    stopping: '收步落足',
+    sitting_down: '沉臀坐下',
+    standing_up: '前爪承托起身',
+  };
   const syncUI = () => {
-    if (statusEl) statusEl.textContent = labels[sim.action] || sim.action;
+    const subPhase = sim.gaitIK && sim.gaitIK.ikWeight > 0.5 ? sim.gaitIK.phaseName : '';
+    if (statusEl) statusEl.textContent = locoPhaseLabels[subPhase] || labels[sim.action] || sim.action;
     if (heartEl) heartEl.style.width = `${Math.round(sim.intimacy)}%`;
     if (purrDot) purrDot.classList.toggle('purring', sim.purr > 0.45);
     const nameLbl = document.getElementById('catNameLabel');
@@ -596,7 +752,9 @@ async function boot() {
     const showTV = (sim.action === 'watch_tv') || (Math.cos(wy) < -0.78);
     if (tvBar) tvBar.classList.toggle('open', showTV);
     if (hintBar) hintBar.classList.toggle('hide-tv', showTV);
-    document.querySelectorAll('[data-action]').forEach((el) => el.classList.toggle('active', el.dataset.action === sim.action));
+    const isStopping = !!(sim.gaitIK && sim.gaitIK.ikWeight > 0.5 && sim.gaitIK.phaseName === 'stopping');
+    document.querySelectorAll('[data-action]').forEach((el) => el.classList.toggle('active', !isStopping && el.dataset.action === sim.action));
+    if (btnStopEl) btnStopEl.classList.toggle('active', isStopping);
     const btnTV = document.getElementById('btnTV');
     if (btnTV) btnTV.classList.toggle('active', sim.action === 'watch_tv');
     const btnFeed = document.getElementById('btnFeed');
@@ -611,15 +769,35 @@ async function boot() {
   // Expose strict QA verification hook for Tesla T4 hardware WebGPU capture!
   window.cat3d = {
     setCamera(yaw, pitch, dist) {
+      cam.mode = 'default';
+      cam.fixedPos = null;
+      cam.fixedTgt = null;
       cam.yaw = cam.tgtYaw = yaw;
       cam.pitch = cam.tgtPitch = pitch;
       cam.dist = cam.tgtDist = dist;
       camOffY = (sim.action === 'sleep' || sim.action === 'belly') ? 0.16 : (sim.action === 'watch_tv' ? 0.36 : 0.28);
       camOffZ = (sim.action === 'watch_tv') ? 0.28 : 0.0;
     },
+    setCameraMode(mode = 'default', opts = {}) {
+      setCameraMode(mode, opts);
+    },
+    setFixedSideCamera(opts = {}) {
+      lockFixedSideCamera(opts);
+    },
+    setSimPaused(on) {
+      simPaused = !!on;
+    },
+    stop(afterAction = 'idle') {
+      sim.stopWalk(afterAction);
+      syncUI();
+    },
+    locomotionTelemetry() {
+      return sim.gaitIK ? sim.gaitIK.getTelemetry(sim) : null;
+    },
     setAutoMode(on) {
       sim.autoMode = !!on;
       if (!on) {
+        sim.freeStroll = false;
         sim.targetPos = null;
         sim.waypoints = [];
         sim.speed = 0;
@@ -629,21 +807,25 @@ async function boot() {
     },
     setAction(act, instant = true) {
       sim.setAction(act, instant);
-      if (!sim.autoMode && act === 'walk') {
+      if (!sim.autoMode && act === 'walk' && instant) {
+        sim.freeStroll = false;
         sim.targetPos = null;
         sim.waypoints = [];
         sim.speed = 0;
       }
       syncUI();
     },
-    clearTarget() { sim.targetPos = null; sim.speed = 0; },
+    clearTarget() { sim.freeStroll = false; sim.targetPos = null; sim.speed = 0; },
     setClipTime(sec) {
       const c = sim.clips[sim.clipName];
       if (!c) return;
       sim.clipTime = ((sec % c.duration) + c.duration) % c.duration;
+      if (sim.gaitIK && (sim.action === 'walk' || sim.action === 'sit' || sim.action === 'idle')) {
+        sim.gaitIK.setDeterministicClipPhase(sim, sim.clipTime);
+      }
       sim._evaluateRig(c, 1.0);
     },
-    setGazeTarget(mode, pos = null) { sim.setGazeTarget(mode, pos); },
+    setGazeTarget(mode, pos = null) { sim.gazeTarget = mode; sim.setGazeTarget(mode, pos); },
     setHeadAngles(yaw, pitch = 0, roll = 0) { sim.setHeadAngles(yaw, pitch, roll); },
     clearHeadAngles() { sim.clearHeadAngles(); },
     setMood(m) {
@@ -652,14 +834,24 @@ async function boot() {
       renderer.goldenMix = renderer.targetGolden;
     },
     setNight(on) { this.setMood(on ? 2 : 0); },
-    resetPosePos() { sim.pos = [0.05, sim.rugTopY, 0.14]; sim.yaw = 0.36; sim.postArriveYaw = null; sim.speed = 0; sim.targetPos = null; },
+    resetPosePos() {
+      sim.pos = [0.05, sim.rugTopY, 0.14];
+      sim.yaw = 0.36;
+      sim.postArriveYaw = null;
+      sim.speed = 0;
+      sim.freeStroll = false;
+      sim.targetPos = null;
+      if (sim.gaitIK) sim.gaitIK.resetAnchorsToPose(sim, sim.action === 'sit');
+    },
     setPose(x = 0.0, z = 0.0, yaw = 0.0) {
       sim.pos = [x, sim.getFloorY(x, z), z];
       sim.yaw = Number.isFinite(yaw) ? yaw : 0.0;
       sim.postArriveYaw = null;
       sim.speed = 0;
+      sim.freeStroll = false;
       sim.targetPos = null;
       sim.waypoints = [];
+      if (sim.gaitIK) sim.gaitIK.resetAnchorsToPose(sim, sim.action === 'sit');
     },
     setPetting(on) { sim.petting = on ? 1.0 : 0.0; sim.greetingHearts = on ? 1.0 : 0.0; },
     setLaser(x, z, on = true) {
@@ -683,18 +875,22 @@ async function boot() {
     tossYarn(vx, vz) { sim.tossYarn(vx, vz); },
     setYarnPos(x, z) { sim.yarn.pos = [x, sim.rugTopY + sim.yarn.radius, z]; sim.yarn.vel = [0, 0, 0]; },
     stepSim(sec = 1.0) {
-      const steps = Math.max(1, Math.round(sec * 30));
+      const steps = Math.max(1, Math.round(sec * 60));
       const { pos } = getCamPos();
       for (let i = 0; i < steps; i++) {
-        sim.step(1/30, null, pos, renderer.nightMix);
-        cloud.tick(1/30, sim.action, sim.tvChannel, null, sim.eatingTreat);
+        sim.step(1 / 60, null, pos, renderer.nightMix);
+        cloud.tick(1 / 60, sim.action, sim.tvChannel, null, sim.eatingTreat);
       }
       sim.kibbleLevel = cloud.data.kibbleLevel;
       sim.waterLevel = cloud.data.waterLevel;
+      syncUI();
     },
     stats() {
       return {
         action: sim.action,
+        locoPhase: sim.gaitIK ? sim.gaitIK.phaseName : '',
+        sitProgress: sim.gaitIK ? +sim.gaitIK.sitProgress.toFixed(3) : 0,
+        camMode: cam.mode,
         clipName: sim.clipName,
         clipTime: +sim.clipTime.toFixed(3),
         autoMode: sim.autoMode,
@@ -755,10 +951,12 @@ async function boot() {
     camOffY += (wantOffY - camOffY) * camSmooth;
     camOffZ += (wantOffZ - camOffZ) * camSmooth;
     const { pos, tgt } = getCamPos();
-    sim.step(dt, audio, pos, renderer.nightMix);
-    cloud.tick(dt, sim.action, sim.tvChannel, handlePomodoroDone, sim.eatingTreat);
-    sim.kibbleLevel = cloud.data.kibbleLevel;
-    sim.waterLevel = cloud.data.waterLevel;
+    if (!simPaused) {
+      sim.step(dt, audio, pos, renderer.nightMix);
+      cloud.tick(dt, sim.action, sim.tvChannel, handlePomodoroDone, sim.eatingTreat);
+      sim.kibbleLevel = cloud.data.kibbleLevel;
+      sim.waterLevel = cloud.data.waterLevel;
+    }
     renderer.render(sim, pos, tgt, dt);
     if (renderer.frameIdx % 16 === 0) syncUI();
     requestAnimationFrame(tick);

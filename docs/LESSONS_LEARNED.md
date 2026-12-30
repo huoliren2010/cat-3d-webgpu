@@ -262,3 +262,48 @@
 - **治本修复**：在 room_v3.glb 中无损平移 13 个共面木饰节点（4–10mm 避开墙面/玻璃共面）；cat_sim_v3.js 引入数据驱动 _pushOutTable/_clampCatWalk 与猫窝外圈反弹，并把熟睡自主保持时长延长至 36s；index.html 用内联 SVG 替换全部 Emoji、@media(max-width:1640px) 上移提示条并在 <=900px 或 <=520px 高时隐藏；main.js 修复 laser 单击、hover 零凹陷零揉毛音、pointercancel 与姿态自适应 approxCatHit；renderer_v3.js 补 resize() .destroy() 并在 @binding(10) 绑定 sampFur（U=clamp/V=repeat）。
 - **回归验证**：25,000 步 Node 碰撞/NaN 压力测试（nans=0, catTableHits=0, yarnTableHits=0, yarnBedHits=0, idleBounces=0, sleepHeld30s=true）+ cat3d-v7 硬件 WebGPU 全 24 场景首测与 9 张定点复审截图（0 console/page/gpu 错误、hover_touch_strength=0、laser_click_immediate_action='pounce'）。
 - **禁止反模式**：严禁让木框/踢脚线等装饰节点与开洞墙面共用精确坐标平面；严禁仅用 1920×1080 单分辨率验收就跳过 1280×720 与手机横屏；严禁在跨平台交互按钮上裸用 Emoji 代替内联 SVG；严禁把悬停视线追踪和按压抚摸受力/音效混写进同一强度字段。
+
+### LL-028 | 2026-12-29 | WGSL 反向 smoothstep UB 暖炉横带、食盆/猫窝直线寻路死锁与激光工具抢占护理指令
+- **影响范围**：cat-3d-webgpu v8.2（room_v3.wgsl / cat_v3.wgsl / post_v3.wgsl / renderer_v3.js / cat_sim_v3.js / cloud_state.js / main.js / index.html）
+- **故障现象**：1) 电视暖炉频道出现刺眼水平亮带且夜间水碗呈灰白自发光假水；2) 猫从猫窝点击喂食会沿直线撞死在 bowlMatBox 北侧无法到达食盆，且右墙 X=1.02 挤压把猫/毛球顶回抓板盒内；3) 激光模式下点击喂食/睡觉后移回鼠标会立刻重启红点把猫拉走；4) 50vw 收缩挤压导致移动端抽屉与提示条重叠，且输入框打字误触快捷键。
+- **根因层**：1) room_v3.wgsl/cat_v3.wgsl 存在 25 处 smoothstep(edge0>edge1) 未定义行为及 pow(neg, 2.0)；2) walkTo 仅做终点 clamp 无障碍航点绕行，且 _clampCatWalk/毛球未对 scratcherBox 做右墙可达面回退；3) exitLaser 仅置 laser.active=false 未退出 sim.tool='laser'；4) 道具点击统一投到地面 rugTopY 引发视差错位且食盆/水碗半径重叠（0.14m vs 间距 0.164m）；5) Pomodoro 依赖累加 dt 在后台标签页暂停。
+- **为何漏审**：旧版 QA 仅抽查静态单镜与单一初始位置（未测猫窝→喂食跨障碍、激光→喂食鼠标回移、死心水碗点击及 390×844/844×390 抽屉+提示条共存边界），也未做 WGSL smoothstep/pow 静态审计。
+- **治本修复**：清零全部 25 处反向 smoothstep 与 pow/atan2/NaN UB，重做物理光照半透明水碗与径向 cos 波纹导数；在 cat_sim_v3.js 实现四障碍盒多航点绕障路由、卡滞重算、右墙可达面回退及到达动态朝向碗心；在 main.js 新增 exitLaserMode()、按道具自身高度射线求交取最近命中、输入框/修饰键隔离及最短弧 cam.yaw；cloud_state.js 升级墙钟 endAt 与严格类型清洗；index.html 修复 50vw 收缩并错开双端抽屉/提示条/电视栏。
+- **回归验证**：Node 25,000 步 fuzz（0 NaN、0 桌/抓板/猫窝碰撞）+ 跨障碍/污损存储/番茄钟单测全过；Tesla T4 Xorg :99 PRIME 9 镜实机 QA 达 59.7 FPS@1280×720、0 控制台/页面/GPU 错误、0.0% 过曝，全部 10 项交互/布局断言均为 true。
+- **禁止反模式**：严禁在 WGSL 中写 edge0 > edge1 的 smoothstep 或对可能为负值调用 pow；严禁在无航点绕障的情况下仅靠边界 clamp 驱动室内点到点寻路；严禁仅置 active=false 而不退出持续监听 pointermove 的工具模式。
+
+### LL-029 | 2026-12-29 | LBS 关节塌陷、12 组程序动作未逐帧全量审核及翻滚/俯身坐标陷阱
+- **影响范围**：cat-3d-webgpu v9.2（build_cat_v9.py / cat_sim_v3.js / renderer_v3.js / cat_v3/shadow_v3/whisker_v3/eyelid_v3.wgsl）
+- **故障现象**：v8.2 上线前仅抽检 9 张 UI 道具图漏审 12 组动作：scratch 前爪悬空 8.6cm 折成短翅，belly 侧滚 -144° 成悬空圆木，sleep 悬空撑肘做俯卧撑且下眼缘漏绿，eat 头高 26.9cm 高于胯部够不到碗，knead 抬爪 8.7cm 像踏步，sit_hips 死卡 -24° 搜索上限变成半蹲，且 LBS 蒙皮导致大角度屈伸塌陷。
+- **根因层**：1) WebGPU 全管线使用 LBS 而非 DQS，且 build_rig 后髋臼过高达 zs*0.98；2) 翻滚 Pose 用 Euler qz@qy@qx 先设负 rx 再滚 -166° 将头戳入地下 10cm 顶起脊背；3) scratch 前伸距离误用休止 fl_y 而非俯身后实时 sh.y 造成腕部反折；4) eat 未弯曲前肘下降肩部，sleep 肘极向 -Z 顶到腕下方导致抬起前臂；5) QA 未将 12 组动作 × 多视角密集帧设成上线硬门禁。
+- **为何漏审**：v8.2 发布流水线跳过了 build_cat_v8.py 的 Cycles 核验且 WebGPU 验收仅截 9 张功能/UI 静态图，未核查全部 12 组动作侧/正/3-4 密集关键帧与骨骼指标。
+- **治本修复**：全管线 4 个蒙皮着色器统一升级为 DQS（skinDQ 32B/骨，精度 1.65e-8，主导骨符号对齐）；重做后髋枢轴与肩肘权重截止；重写 sit/watch_tv（解锁 -56°~-36°）、eat（headZ 0.269->0.132m）、knead（liftΔ 2.4cm）、sleep（平铺前臂白爪+扩盖闭眼下缘）、belly（翻滚后用显式 world_rot((1,0,0),NEG) 抬头抬胸贴背）、scratch（相对 sh.y 贴板抓挠）与 groom（前上方肘极向）；新增 qa_v9_all12_frames.py 强制生成 12×12 多视角图集+肘部微距+过渡+道具贴合图并逐张目视终审。
+- **回归验证**：Tesla T4 Xorg :99 PRIME 实机 60.5 FPS@1280×720、0 控制台/页面/GPU 错误、144 帧多视角+微距+道具图逐张核验完成，Node 25,000 步含 skinDQ 有限性检查 0 NaN / 0 碰撞。
+- **禁止反模式**：严禁仅靠 UI/道具抽检图发布含骨骼动画的 3D 角色；严禁在 160°+ 翻滚姿态中依赖局部/复合欧拉角顺序猜抬头方向；严禁在俯身动作里用休止坐标 fl_y 计算前爪 IK 目标。
+
+### LL-030 | 2026-12-29 | 单壳扫描模型前胸腋下权重泄漏与 UV 拆分 3D 毛卡焊接减面 + 55 骨原生绑定迁移
+- **影响范围**：cat-3d-webgpu v10.0（build_cat_v10.py / hero_cat_v10.glb / src/sim/cat_sim_v3.js / src/shaders/cat_v3.wgsl）
+- **故障现象**：1) 旧版 shorthair_tabby.glb 抬起前爪洗脸/踩奶时腋下与白胸毛被拉出横跨手臂的翼膜与鼓包前臂，且翻肚皮胸腹出现手风琴折痕；2) 原厂 300k 面 rigged Maine Coon 直接 DECIMATE 出现撕裂裂缝（243k non-manifold），在 Blender 批量写骨骼世界矩阵未按拓扑父先子顺序刷新导致 5 个原厂动作倒置乱飞；3) 入口 JS/WGSL 缺少 ?v= 防缓存参数导致旧版 v7.0 targetPos[2] NaN 切身问题可能残留于用户缓存
+- **根因层**：静态融合雕塑网（shorthair_tabby）前腿直到 y=0.135m 才与胸腔分离，欧氏距离蒙皮+14轮平滑把 z=0.071..0.201（11.9cm）的胸底白毛与肋骨全绑进 FrontUpper；Maine Coon 原始 glTF 因 UV 接缝拆分呈现假非流形；Blender pb.matrix 写入依赖父骨当前 evaluated 世界矩阵
+- **为何漏审**：v9.2 虽换上 DQS，但未针对前腿/胸底交界做截面权重审计与腋下同机位红框特写，也过度放宽了对 groom/belly 轮廓的评分标准；index.html 未给 ES module / WGSL 加版本查询串
+- **治本修复**：1) 切换为 CC0 55 骨专业绑定 maine-coon-cat-rigged.glb（含 clavicle.L/R + 4 段脊柱 + 胸腹锚骨 spine_08 + 原生眼睑/下颌骨 + 2.5° 正向头型），先执行 remove_doubles(0.25mm) 焊接使非流形边 243k->140 再安全减面至 47,999 面/23,313 顶点，并烘焙全骨骼 unit-scale=[1,1,1] 保真 DQS；2) 按父先于子递归+逐骨 view_layer.update() 完整保留原厂 idle/walk/trot/cute，并用 2-Bone IK 与水平背脊修正重烤 sit/watch_tv/stretch/knead/belly/groom/eat/scratch/sleep（共 13 动作）；3) 在 CatSimV3._evaluateRig() 增加全骨骼与 skinDQ finite NaN 防火墙及 restWorldQInv 通用头转轴，在 index.html/main.js 为全部模块与着色器加上 ?v=10 防缓存
+- **回归验证**：Tesla T4 Xorg :99 PRIME 原生 WebGPU 59.3 FPS @ 1280x720，全 13 动作 x 12 帧（156 帧）+ 8 张红框同机位腋下特写 + 眨眼/炸毛/梳毛/2700K 暖夜 + 6 项真实 UI 点击 + 390x844 竖屏全部目视核验，0 console/page/GPU 错误
+- **禁止反模式**：严禁在未焊接 UV 接缝时对毛卡模型直接执行 DECIMATE，严禁在 Blender 循环里不按拓扑顺序且不刷新 view_layer 就批量赋 pb.matrix，严禁仅靠提高软体/DQS 算法去硬扛拓扑融合与权重泄漏的静态雕塑模型，也严禁 ES 模块与 WGSL 生产部署时不带版本防缓存参数
+
+### LL-031 | 2026-12-30 | 扫描四足生物减面前稀疏调和颈部回正、独立肢体管隔离测地缓冲蒙皮与锁定 144 帧逐帧审片门禁
+- **影响范围**：cat-3d-webgpu v11.0 (build_cat_v11.py / cat_v3.wgsl / cat_sim_v3.js / qa_v11_locked_suite.py)
+- **故障现象**：1) 为规避原始橘猫扫描模型 +58.1° 左拧头导致的下巴台阶与腋下翼片，v10 误换缅因猫模型，不仅品种偏离中华田园胖橘，且未锁 autoMode 的截图漏检了部分动作帧扭曲；2) 在 18.6 万顶点流形上用局部迭代平滑无法扩散颈部旋转场，且躯干中线零值护盾若未排除独立前肢圆柱管 (~tube_FL_full)，会把左前臂内侧 x<0.020m 顶点钉死在胸骨上；3) 前肢 IK 若硬编码 sh_z - const 而不以实测后足底面 rear_min_z 或侧卧肋底 flank_floor 为基准，会在俯身/蜷睡时出现前肘锐角折叠或悬空撑地
+- **根因层**：1) 亚毫米网格（边长 ~0.9mm）上 Jacobi 迭代数十轮仅扩散 ~1cm，必须先缩放至真实尺度（0.48m）焊接流形（remove_doubles 0.25mm），在 DECIMATE 减面之前直接求解全局稀疏 Laplace-Beltrami 调和方程（scipy.sparse.linalg.spsolve）做测地线 DQS 颈部回正；2) 四肢与躯干调和权重求解中，1.0 种子与 0.0 躯干护盾既要保留 >=5.0cm 测地缓冲领口防锯齿断崖，又必须用 (~tube_full) 把独立肢体圆柱体从躯干中线平面裁切中豁免；3) QA 采样时若未强制 setAutoMode(false) 与 yaw=0 锁定，自主 AI 切状态会导致帧表漂移失真
+- **为何漏审**：旧版验收脚本未关闭自主状态机（autoMode=true）且仅抽检单角度稀疏帧，未能锁定 12 动作 x 12 帧（Side/Front/Hero3/4）与腋下/下巴正反 ±30° 微距帧进行 100% 高清目视终审
+- **治本修复**：1) 坚持正统中华田园胖橘扫描网格，按 Scale(0.48m) -> Weld(186k 点单流形) -> spsolve 稀疏调和 DQS 回正至 0.0° -> Decimate(35k 面) 顺序重建对称休止态（零下巴台阶）；2) 构建 35 骨骨架，以下肢管为 1.0 种子、(~tube_full) 躯干胸腹护盾为 0.0 种子并留 >=5.0cm 测地自由调和领口（零腋下翼片、零内臂残留）；3) 干饭/磨爪/踩奶/侧卧新月蜷睡全部以 evaluate_mesh_world_pts 实测 rear_min_z / flank_floor 对齐四爪，并建立 setAutoMode(false) 144 帧锁定门禁 + 40,000 步 NaN/绕障/毛球休眠模糊测试
+- **回归验证**：云端 Tesla T4 硬件 WebGPU 实测 60 FPS @ 1280x720，WGSL_STATIC_AUDIT_ALL_OK、FUZZ_V11_40K_ALL_OK、QA_V11_ALL_PASSED（15 张高清帧表 164 画面逐一目视通过，2700K 暖夜过曝率 0.000%）
+- **禁止反模式**：严禁为规避绑定难点擅自更换用户指定的角色品种，严禁在未锁死 autoMode 与机位的情况下跑动作抽检，严禁在减面后或局部迭代下硬掰雕塑拧头模型，也严禁让躯干坐标平面护盾侵入已拓扑分离的四肢圆柱管
+
+### LL-032 | 2026-12-30 | 四足角色世界空间足底锚定四拍步态、停步收步落足与骨盆后下沉前爪承托坐立 IK
+- **影响范围**：cat-3d-webgpu v11.1 (src/sim/quadruped_gait_ik.js / cat_sim_v3.js / main.js)
+- **故障现象**：1) 纯烘焙 walk 关键帧以固定局部步幅配合变化的根位移速度播放时，支撑脚在世界空间产生最高 ~210 mm/步的滑步，且 59.4 mm 抬爪高度对普通慢走过高；2) walk 直接切 idle/sit 做局部四元数线性混合会导致悬空爪横向擦地；3) 烘焙 idle<->sit 直接插值时骨盆仅垂直升降（dZ=0）而把胸腔与前爪向后拖拽并悬空抬起 16.6 mm；4) 固定侧视相机若只取固定 +90° 右侧，在默认出生位会被茶几遮挡；尾巴从站立 -Z 到盘尾 +Z 若做笛卡尔向量线性混合会在半坐 s=0.5 时横向透视缩成短球
+- **根因层**：1) 变速度与加减速行走下，局部空间步态无法同时满足前后肢不同骨骼链长与零世界滑步，必须在支撑相将四足锚点锁死在世界坐标并按实际位移推进四拍相位；2) 坐立切换需以世界空间锁死的前爪为承托支点，结合猫科柔性 S 形胸腰椎曲率让骨盆沿 -Z/-Y 后下沉、后踝绕接地后爪向后下方铰链折落；3) 相反方向单位向量的笛卡尔插值弦穿球心偏转至侧向 +X，须改用球面方位角/仰角分段插值
+- **为何漏审**：跟随角色平移的环绕相机（地面反向滚动）会掩盖厘米级支撑脚滑步，必须在世界坐标完全静止的固定侧视相机下连续采样，并对实际骨骼世界坐标与 17,548 顶点 DQS 变形网格做毫米级断言
+- **治本修复**：新增 QuadrupedGaitIK 模块：1) 四拍侧序慢走（RL->FL->RR->FR，68% 支撑占比）抬爪降至 20.0/18.0 mm，支撑相世界滑步降至 0.28 mm；2) 新增 stopping 停步收步落足态；3) 坐下时骨盆后下沉（dZ=-22.0 mm, dY=-105.8 mm）且双前爪世界漂移 0.000 mm，支持任意中途打断往复切换；4) 尾巴改用球面角延迟盘绕，固定侧视相机增加视线家具遮挡评分自动选无遮挡侧
+- **回归验证**：node tests/verify_v11_stand_walk_stop_sit.mjs（LOCO_IK_ALL_VERIFIED_OK）、40,000 步 fuzz_v11_sim.mjs（FUZZ_V11_40K_ALL_OK）、audit_wgsl_v11.py（WGSL_STATIC_AUDIT_ALL_OK）及本机 Metal-3 无头 WebGPU 16 帧固定侧视 + 6 帧默认镜头目视核验通过
+- **禁止反模式**：严禁仅用跟随相机评估步行滑步，严禁在足底世界锚定生效后仍对父级 Chest 叠加未补偿的注视旋转，严禁对近 180° 反向的尾巴方向做笛卡尔线性插值，也严禁抢占或干扰处于 BUSY 状态的共享 Colab 会话

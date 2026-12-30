@@ -234,7 +234,7 @@
     <button class="glass icon-btn" id="btnMood" title="光线氛围切换: 午后 / 黄昏 / 暖夜 (N)" aria-label="光线切换"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></button>
   </div>
 
-  <div class="hint-bl" id="hintBar">拖动环绕 · 点食盆/水碗/猫窝/抓板互动 · 按 9 喂粮 · 按 0 陪看电视 · 按 T 歪头 · 按 P 拍照</div>
+  <div class="hint-bl" id="hintBar">拖动环绕 · 点地毯唤猫走来 · 按 S/空格停步 · 按 C 切换固定侧视 · 按 9 喂粮 · 按 0 看电视</div>
 
   <div class="glass tv-bar" id="tvBar">
     <span class="tv-label">电视</span>
@@ -245,9 +245,10 @@
   </div>
 
   <div class="glass hud-bc">
-    <button class="act-btn active" data-action="idle">站立</button>
-    <button class="act-btn" data-action="walk">散步</button>
-    <button class="act-btn" data-action="sit">坐下</button>
+    <button class="act-btn active" data-action="idle" title="回归站立 (1)">站立</button>
+    <button class="act-btn" data-action="walk" title="四拍慢走溜达 (2)">散步</button>
+    <button class="act-btn" id="btnStop" title="减速收步落足停稳 (S / 空格)">停步</button>
+    <button class="act-btn" data-action="sit" title="沉臀坐下 (3)">坐下</button>
     <button class="act-btn" data-action="stretch">伸懒腰</button>
     <button class="act-btn" data-action="belly">翻肚皮</button>
     <button class="act-btn" data-action="groom">洗脸</button>

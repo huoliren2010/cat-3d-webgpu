@@ -3,8 +3,11 @@
 // - Smooth shortest-arc slerp crossfading between ANY two clips (zero popping/snapping!)
 // - Additive gentle head/neck Look-At tracking toward camera/laser/yarn, spontaneous ear twitches & slow-blinks!
 // - Dynamic pupil dilation (narrow slits in sunlit day, wide adorable circles chasing laser/yarn or at night!)
-// - Autonomous cozy living-room AI (alternates strolling to sunny rug / napping in cat bed / stretching / grooming / kneading!)
+// Autonomous cozy living-room AI (alternates strolling to sunny rug / napping in cat bed / stretching / grooming / kneading!)
 // - Physical yarn ball rolling, rug friction, wall bounce & cat paw batting!
+// - v11.1: World-space foot-anchored 4-beat slow walk, stopping foot-settling, and pelvis-back-down sit/stand IK (QuadrupedGaitIK)
+
+import { QuadrupedGaitIK } from './quadruped_gait_ik.js';
 
 function qMul(a, b) {
   return [
@@ -236,6 +239,13 @@ export class CatSimV3 {
     this.yaw = 0.36; // cute 3/4 view toward hero camera
     this.speed = 0.0;
     this.lastStepPhase = 0;
+    this.freeStroll = false;          // Continuous free-walk mode when user clicks '散步' button
+    this._pendingFinishYaw = null;    // Preserved target yaw across stopping foot-settling phase
+    this._pendingWasTreat = false;    // Preserved treat-eating flag across stopping phase
+
+    // World-space foot-anchored 4-beat gait, stopping foot-plant & pelvis-back-down sit/stand IK controller
+    this.gaitIK = new QuadrupedGaitIK(this.bones, this.boneIdx);
+    this.gaitIK.resetAnchorsToPose(this, false);
 
     // Animation clip crossfade state
     this.action = 'idle';
@@ -326,7 +336,52 @@ export class CatSimV3 {
     return onRug ? this.rugTopY : 0.0;
   }
 
+  // Pick a calm forward stroll waypoint on the rug so clicking '散步' walks forward naturally instead of in-place
+  _pickForwardStrollTarget() {
+    const tryAngles = [0.0, 0.45, -0.45, 0.95, -0.95, 1.55, -1.55, Math.PI];
+    for (const da of tryAngles) {
+      const ang = this.yaw + da;
+      const dist = da === 0.0 ? 0.68 : 0.62;
+      const rawX = this.pos[0] + Math.sin(ang) * dist;
+      const rawZ = this.pos[2] + Math.cos(ang) * dist;
+      const [cx, cz] = this._clampCatWalk(rawX, rawZ);
+      if (Math.hypot(cx - this.pos[0], cz - this.pos[2]) > 0.26 && this._pointClearOfObstacles(cx, cz)) {
+        return [cx, cz];
+      }
+    }
+    return [0.02, 0.18];
+  }
+
+  // Smooth walk-to-stop transition ('停步落足衔接'):
+  // Decelerates forward motion while keeping grounded paws locked to the rug and landing any airborne paw
+  // into neutral 4-paw standing alignment before settling into afterAction ('idle' | 'sit' | prop action).
+  stopWalk(afterAction = 'idle') {
+    this.freeStroll = false;
+    this.targetPos = null;
+    this.waypoints = [];
+    this._stuckTimer = 0.0;
+    this._stuckRefPos = null;
+    this.laser.active = false;
+    if (afterAction === 'idle' || afterAction === 'sit') {
+      this.userGoalLock = false;
+    }
+    if (this.gaitIK && this.gaitIK.enabled && (this.action === 'walk' || this.speed > 0.015 || this.gaitIK._anyFootMidAir())) {
+      this.gaitIK.requestStop(this, afterAction);
+      return;
+    }
+    this.setAction(afterAction, false);
+  }
+
   setAction(name, instant = false) {
+    // Route walk -> idle/sit through smooth stopping foot-plant settling instead of snapping speed=0 mid-stride!
+    if (!instant && this.action === 'walk' && (name === 'idle' || name === 'sit') &&
+        this.gaitIK && this.gaitIK.enabled && (this.speed > 0.015 || this.gaitIK._anyFootMidAir())) {
+      this._pendingFinishYaw = null;
+      this._pendingWasTreat = false;
+      this.stopWalk(name);
+      return;
+    }
+
     const nextClip = this._resolveClip(name);
     if (name !== this.action || nextClip !== this.clipName || instant) {
       // Snapshot current local TRS as crossfade starting pose
@@ -342,6 +397,9 @@ export class CatSimV3 {
       this.autoIdleSec = 0.0;
       this.blendSec = instant ? 0.001 : (name === 'sleep' ? 0.58 : (name === 'belly' ? 0.52 : 0.34));
       this.blendTimer = instant ? 1.0 : 0.0;
+      if (this.gaitIK) {
+        this.gaitIK.onActionCommand(this, name, instant);
+      }
       if (instant) {
         if (name === 'sleep') this.blinkProgress = 1.0;
         else if (name === 'knead') this.blinkProgress = 0.58;
@@ -350,12 +408,21 @@ export class CatSimV3 {
         else this.blinkProgress = 0.0;
         this._evaluateRig(this.clips[this.clipName], 1.0);
       }
+    } else if (this.gaitIK && (name === 'idle' || name === 'sit' || name === 'walk')) {
+      this.gaitIK.onActionCommand(this, name, instant);
     }
-    if (name === 'walk' && !this.targetPos && this.autoMode) {
-      const ang = Math.random() * Math.PI * 2;
-      const rad = 0.36 + Math.random() * 0.44;
-      this.targetPos = [Math.cos(ang) * rad, Math.sin(ang) * rad * 0.65 + 0.14];
-    } else if (name !== 'walk' && name !== 'pounce') {
+
+    if (name === 'walk') {
+      if (!instant && !this.targetPos) {
+        // Direct '散步' trigger: stroll calmly forward across the rug until user stops or switches action
+        this.freeStroll = true;
+        const [sx, sz] = this._pickForwardStrollTarget();
+        this.waypoints = this._computeDetourWaypoints(this.pos[0], this.pos[2], sx, sz);
+        this.targetPos = this.waypoints[0];
+        this.finishAction = 'walk';
+      }
+    } else if (name !== 'pounce') {
+      this.freeStroll = false;
       this.targetPos = null;
       this.waypoints = [];
       this.finishAction = 'sit';
@@ -368,6 +435,7 @@ export class CatSimV3 {
       this.userGoalLock = false;
       if (name !== 'eat') { this.eatingTreat = false; this.treatEatEndTimer = 0.0; }
     } else if (name === 'pounce') {
+      this.freeStroll = false;
       this.waypoints = [];
       this.finishAction = 'sit';
       this.finishYaw = null;
@@ -606,6 +674,7 @@ export class CatSimV3 {
 
   // Turn head FIRST toward destination before steering body forward!
   walkTo(x, z, finishAction = 'sit', finishYaw = null) {
+    this.freeStroll = false;
     const [cx, cz] = this._clampCatWalk(x, z);
     const wps = this._computeDetourWaypoints(this.pos[0], this.pos[2], cx, cz);
     this.waypoints = wps;
@@ -613,6 +682,8 @@ export class CatSimV3 {
     this.finishAction = finishAction;
     this.finishYaw = Number.isFinite(finishYaw) ? finishYaw : null;
     this.postArriveYaw = null;
+    this._pendingFinishYaw = null;
+    this._pendingWasTreat = false;
     this.laser.active = false;
     this.userGoalLock = true;
     this.eatingTreat = false;
@@ -622,7 +693,11 @@ export class CatSimV3 {
     this.gazeMode = 'custom';
     this.gazeCustomPos = [cx, this.rugTopY + 0.14, cz];
     this.gazeTimer = 2.8;
-    if (this.action !== 'walk') this.setAction('walk');
+    if (this.action !== 'walk') {
+      this.setAction('walk');
+    } else if (this.gaitIK && this.gaitIK.phaseName === 'stopping') {
+      this.gaitIK.onActionCommand(this, 'walk', false);
+    }
   }
 
   napInBed() {
@@ -889,23 +964,46 @@ export class CatSimV3 {
       }
     }
 
-    // Smooth ground locomotion (supports multi-waypoint detour routing + smooth arrival yaw easing!)
+    // Smooth ground locomotion (supports multi-waypoint detour routing + stopping foot-settling + sit->stand rise!)
     let wantSpeed = 0.0;
-    if (this.targetPos && (this.action === 'walk' || this.action === 'pounce')) {
+    const risingFromSit = this.gaitIK && this.gaitIK.isRisingBeforeWalk();
+    const inStoppingSettle = this.gaitIK && this.gaitIK.phaseName === 'stopping';
+
+    if (!inStoppingSettle && this.targetPos && (this.action === 'walk' || this.action === 'pounce')) {
       const dx = this.targetPos[0] - this.pos[0];
       const dz = this.targetPos[1] - this.pos[2];
       const d = Math.hypot(dx, dz);
       const isFinalWp = this.waypoints.length <= 1;
-      const stopDist = this.action === 'pounce' ? 0.15 : (isFinalWp ? 0.055 : 0.09);
+      const stopDist = this.action === 'pounce' ? 0.15 : (isFinalWp ? 0.052 : 0.09);
       if (d > stopDist) {
         const tgtYaw = Math.atan2(dx, dz);
         const dyaw = angleWrap(tgtYaw - this.yaw);
-        this.yaw += dyaw * Math.min(1.0, cdt * (this.action === 'pounce' ? 8.2 : 4.4));
-        wantSpeed = this.action === 'pounce' ? Math.min(0.88, d * 1.85) : Math.min(0.40, d * 1.25);
-        wantSpeed *= Math.max(0.24, Math.cos(dyaw * 0.7));
+        // Wait until hind legs finish lifting pelvis out of Sit before translating forward across the rug!
+        if (!risingFromSit) {
+          this.yaw += dyaw * Math.min(1.0, cdt * (this.action === 'pounce' ? 8.2 : 4.2));
+          // Calm ~0.24 m/s domestic slow walk on normal strolls; smoothly scales up to 0.38 m/s on long >1.1m cross-room calls
+          let remDist = d;
+          for (let wi = 0; wi + 1 < this.waypoints.length; wi++) {
+            remDist += Math.hypot(this.waypoints[wi + 1][0] - this.waypoints[wi][0], this.waypoints[wi + 1][1] - this.waypoints[wi][1]);
+          }
+          const maxWalkV = remDist > 1.05 ? Math.min(0.38, 0.24 + (remDist - 1.05) * 0.16) : 0.24;
+          const approachV = isFinalWp ? Math.min(maxWalkV, Math.max(0.09, d * 1.15)) : maxWalkV;
+          wantSpeed = this.action === 'pounce' ? Math.min(0.88, d * 1.85) : approachV;
+          wantSpeed *= Math.max(0.26, Math.cos(dyaw * 0.7));
+        } else {
+          this.yaw += dyaw * Math.min(1.0, cdt * 2.4);
+          wantSpeed = 0.0;
+        }
       } else {
         if (this.action === 'walk' && this.waypoints.length > 1) {
           this.waypoints.shift();
+          this.targetPos = this.waypoints[0];
+          this._stuckTimer = 0.0;
+          this._stuckRefPos = [this.pos[0], this.pos[2]];
+        } else if (this.action === 'walk' && this.freeStroll) {
+          // Continuous '散步' mode: pick next smooth rug waypoint without stopping unless user commands stop/sit!
+          const [sx, sz] = this._pickForwardStrollTarget();
+          this.waypoints = this._computeDetourWaypoints(this.pos[0], this.pos[2], sx, sz);
           this.targetPos = this.waypoints[0];
           this._stuckTimer = 0.0;
           this._stuckRefPos = [this.pos[0], this.pos[2]];
@@ -921,10 +1019,20 @@ export class CatSimV3 {
           const wasTreat = this.eatingTreat;
           this.targetPos = null;
           this.waypoints = [];
-          this.setAction(nextAct);
-          if (wasTreat && nextAct === 'eat') this.eatingTreat = true;
-          this.postArriveYaw = Number.isFinite(nextYaw) ? nextYaw : null;
-          this.userGoalLock = (nextAct !== 'sit' && nextAct !== 'idle');
+          this._pendingFinishYaw = Number.isFinite(nextYaw) ? nextYaw : null;
+          this._pendingWasTreat = !!(wasTreat && nextAct === 'eat');
+          // Enter stopping foot-plant settling ('停步落足衔接') for stand/sit arrivals;
+          // for prop interactions (eat/drink/scratch/sleep/watch_tv) settle quickly if mid-air, else transition directly
+          if (this.gaitIK && this.gaitIK.enabled && (nextAct === 'idle' || nextAct === 'sit')) {
+            this.postArriveYaw = this._pendingFinishYaw;
+            this.userGoalLock = false;
+            this.gaitIK.requestStop(this, nextAct);
+          } else {
+            this.setAction(nextAct);
+            if (this._pendingWasTreat) this.eatingTreat = true;
+            this.postArriveYaw = this._pendingFinishYaw;
+            this.userGoalLock = (nextAct !== 'sit' && nextAct !== 'idle');
+          }
         } else {
           wantSpeed = 0.0;
         }
@@ -944,15 +1052,18 @@ export class CatSimV3 {
     }
     if (!Number.isFinite(this.yaw)) this.yaw = 0;
 
-    this.speed += (wantSpeed - this.speed) * Math.min(1.0, cdt * 7.5);
-    if (this.speed > 0.015) {
+    const accelGain = inStoppingSettle ? 10.5 : 7.5;
+    this.speed += (wantSpeed - this.speed) * Math.min(1.0, cdt * accelGain);
+    if (inStoppingSettle && this.speed < 0.006) this.speed = 0.0;
+
+    if (this.speed > 0.006) {
       const nx = this.pos[0] + Math.sin(this.yaw) * this.speed * cdt;
       const nz = this.pos[2] + Math.cos(this.yaw) * this.speed * cdt;
       const [cx, cz] = this._clampCatWalk(nx, nz);
       this.pos[0] = cx;
       this.pos[2] = cz;
       // Fallback detour refresh if physically pinned against an obstacle rim for >0.65s
-      if (this.action === 'walk' && this.waypoints.length > 0) {
+      if (this.action === 'walk' && this.waypoints.length > 0 && !inStoppingSettle) {
         if (!this._stuckRefPos) this._stuckRefPos = [this.pos[0], this.pos[2]];
         this._stuckTimer += cdt;
         if (this._stuckTimer > 0.65) {
@@ -967,10 +1078,13 @@ export class CatSimV3 {
           this._stuckRefPos = [this.pos[0], this.pos[2]];
         }
       }
-      const phaseIdx = Math.floor(this.clipTime * 4.0);
-      if (phaseIdx !== this.lastStepPhase) {
-        this.lastStepPhase = phaseIdx;
-        if (audio) audio.pawStep(this.getFloorY(this.pos[0], this.pos[2]) > 0.005);
+      // Only fire legacy clip-phase step audio during pounce (QuadrupedGaitIK fires exact 4-beat touchdown steps in walk!)
+      if (!this.gaitIK || this.gaitIK.ikWeight < 0.5) {
+        const phaseIdx = Math.floor(this.clipTime * 4.0);
+        if (phaseIdx !== this.lastStepPhase) {
+          this.lastStepPhase = phaseIdx;
+          if (audio) audio.pawStep(this.getFloorY(this.pos[0], this.pos[2]) > 0.005);
+        }
       }
     }
     // Always keep cat clear of coffee table even after instant pose/walk swaps!
@@ -979,6 +1093,11 @@ export class CatSimV3 {
     // Track exact rug / cat-bed surface height smoothly!
     const targetFloorY = this.getFloorY(this.pos[0], this.pos[2]);
     this.pos[1] += (targetFloorY - this.pos[1]) * Math.min(1.0, cdt * 9.0);
+
+    // Advance world-space foot-anchored 4-beat gait, stopping settle, and sit/stand pelvis biomechanics
+    if (this.gaitIK) {
+      this.gaitIK.updateState(this, cdt, audio);
+    }
 
     // Gentle autonomous cozy living-room loop when untouched (sleep/watch_tv hold longer!)
     if (this.petting < 0.05 && this.tool !== 'laser') {
@@ -1171,6 +1290,11 @@ export class CatSimV3 {
       }
     }
 
+    // 3b. World-space foot-anchored 4-beat gait, stopping settle, and pelvis-back-down sit/stand IK
+    if (this.gaitIK && this.gaitIK.ikWeight > 0.001) {
+      this.gaitIK.applyToRig(this, this.curT, this.curQ);
+    }
+
     // 4. Universal axis-agnostic biological head-turning & ear swivel using exact parent-world conjugation!
     // Works identically on BOTH the 32-bone shorthair rig and the 55-bone artist-rigged Maine Coon!
     const refreshWorldQ = () => {
@@ -1217,17 +1341,20 @@ export class CatSimV3 {
     };
 
     const curledPose = (this.action === 'belly' || this.action === 'sleep');
-    const allowChestTurn = !curledPose && (
-      this.action === 'idle' || this.action === 'sit' || this.action === 'walk' ||
+    const ikAnchoringPaws = !!(this.gaitIK && this.gaitIK.ikWeight > 0.5);
+    // When QuadrupedGaitIK is anchoring front paws to world space, Chest stays locked to solved support column
+    // and live gaze rotation distributes smoothly across Neck1 -> Neck2 -> Head -> Ears (zero paw perturbation!)
+    const allowChestTurn = !curledPose && !ikAnchoringPaws && (
       this.action === 'pounce' || this.action === 'knead' || this.action === 'watch_tv'
     );
+    const neckBoost = ikAnchoringPaws ? 1.11 : 1.0;
     if (this.boneAlias.Neck1 && this.boneAlias.Neck2) {
       if (allowChestTurn) {
         applyCatSpaceDelta('Chest', this.headYaw * 0.10, this.headPitch * 0.08, 0, false);
       }
-      applyCatSpaceDelta('Neck1', this.headYaw * 0.24, this.headPitch * 0.22, this.headRoll * 0.16, curledPose);
-      applyCatSpaceDelta('Neck2', this.headYaw * 0.28, this.headPitch * 0.26, this.headRoll * 0.24, curledPose);
-      applyCatSpaceDelta('Head', this.headYaw * 0.38, this.headPitch * 0.44, this.headRoll * 0.60, curledPose);
+      applyCatSpaceDelta('Neck1', this.headYaw * 0.24 * neckBoost, this.headPitch * 0.22 * neckBoost, this.headRoll * 0.16, curledPose);
+      applyCatSpaceDelta('Neck2', this.headYaw * 0.28 * neckBoost, this.headPitch * 0.26 * neckBoost, this.headRoll * 0.24, curledPose);
+      applyCatSpaceDelta('Head', this.headYaw * 0.38 * neckBoost, this.headPitch * 0.44 * neckBoost, this.headRoll * 0.60, curledPose);
     } else {
       if (allowChestTurn) {
         applyCatSpaceDelta('Chest', this.headYaw * 0.12, this.headPitch * 0.08, 0, false);
