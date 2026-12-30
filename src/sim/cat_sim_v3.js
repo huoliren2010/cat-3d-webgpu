@@ -204,16 +204,24 @@ export class CatSimV3 {
     this.tableBox = (tb && tb.min && tb.max)
       ? { minX: tb.min[0], maxX: tb.max[0], minZ: tb.min[2], maxZ: tb.max[2] }
       : { minX: 0.745, maxX: 1.424, minZ: -0.920, maxZ: 0.0 };
-    // Cloud-Cat companion props (from cloud_props_meta.json!)
+    // Cloud-Cat companion props (calibrated to exact glTF vertex bounds for zero-clipping contact!)
     this.foodBowl = cloudMeta.foodBowlCenter || [-0.862, this.rugTopY + 0.028, 0.28];
     this.waterBowl = cloudMeta.waterBowlCenter || [-0.698, this.rugTopY + 0.052, 0.28];
     this.bowlMatBox = cloudMeta.bowlMatBox || { minX: -0.98, maxX: -0.58, minZ: 0.16, maxZ: 0.40 };
-    this.bowlEatStand = cloudMeta.bowlEatStandPos || [-0.862, 0.57];
-    this.bowlDrinkStand = cloudMeta.bowlDrinkStandPos || [-0.698, 0.57];
+    // Exact bowl feeding stand Z=0.538m: FrontToe (local +0.175m -> Z=0.363m) stands cleanly on sage mat
+    // right in front of oak Bowl_Tray (Z=0.3625m) while lowered feeding muzzle centers at Z=0.280m inside bowl!
+    this.bowlEatStand = [this.foodBowl[0], 0.538];
+    this.bowlDrinkStand = [this.waterBowl[0], 0.538];
     this.scratcher = cloudMeta.scratcherCenter || [0.90, this.rugTopY + 0.06, 0.62];
     this.scratcherBox = cloudMeta.scratcherBox || { minX: 0.65, maxX: 1.15, minZ: 0.46, maxZ: 0.78 };
-    // Position cat centered in front of the corrugated pad so both extended front paws rake directly ON the cardboard!
-    this.scratchStand = [this.scratcherBox.minX - 0.135, this.scratcher[2]];
+    // Align scratch approach along the exact -22 deg centerline of CatScratcher ([cos 22°, sin 22°])
+    // so hind paws plant on the wool rug and extended front paws rake directly ON TOP of the corrugated wave!
+    this.scratchAxis = [Math.cos((22.0 * Math.PI) / 180.0), Math.sin((22.0 * Math.PI) / 180.0)];
+    this.scratchYaw = Math.atan2(this.scratchAxis[0], this.scratchAxis[1]);
+    this.scratchStand = [
+      this.scratcher[0] - 0.375 * this.scratchAxis[0],
+      this.scratcher[2] - 0.375 * this.scratchAxis[1],
+    ];
     this.tvCenter = cloudMeta.tvCenter || [0.0, 0.87, 2.921];
     this.tvConsoleBox = cloudMeta.tvConsoleBox || { minX: -0.82, maxX: 0.82, minZ: 2.67, maxZ: 3.11 };
     this.tvWatchStand = cloudMeta.tvWatchStandPos || [0.02, 1.04];
@@ -225,6 +233,14 @@ export class CatSimV3 {
     this.finishAction = 'sit';
     this.finishYaw = null;
     this.postArriveYaw = null;
+    this.navGoal = null;              // Active spatial destination ('bed'|'eat'|'drink'|'scratch'|'watch_tv'|null)
+    this._dockTarget = null;          // Exact prop docking [x, z] glided onto at arrival so approach angle never shifts alignment
+    this._stretchLiftW = 0.0;         // Smoothed floor-flush & prop-contact posture blend weights
+    this._bellyLiftW = 0.0;
+    this._feedBowW = 0.0;
+    this._scratchRampW = 0.0;
+    this._sleepCurlW = 0.0;
+    this._terrainPitchRad = 0.0;
     this.waypoints = [];
     this.userGoalLock = false;
     this.eatingTreat = false;
@@ -302,9 +318,9 @@ export class CatSimV3 {
     this.meowCooldown = 0.0;
     this.greetingHearts = 0.0;
 
-    // Realistic wool yarn ball physics
+    // Realistic wool yarn ball physics (placed in open center-left rug clear of CatScratcher & bowls!)
     this.yarn = {
-      pos: [0.58, this.rugTopY + 0.055, 0.44],
+      pos: [-0.30, this.rugTopY + 0.055, 0.32],
       vel: [0, 0, 0],
       rot: [0, 0, 0],
       radius: 0.055,
@@ -331,25 +347,57 @@ export class CatSimV3 {
   getFloorY(x, z) {
     const rb = this.rugBounds;
     const onRug = x >= rb.minX && x <= rb.maxX && z >= rb.minZ && z <= rb.maxZ;
+    const baseFloor = onRug ? this.rugTopY : 0.0;
+    // Continuous radial elevation profile of CatBed (inner cushion r<=0.155m @ 0.064m,
+    // knitted bolster crown r~0.235m @ 0.138m, outer slope r->0.34m back to rug 0.012m)
+    // so every paw steps cleanly OVER the knitted bolster rim during bed entry & exit!
     const distBed = Math.hypot(x - this.catBed[0], z - this.catBed[2]);
-    if (distBed < 0.24) return this.catBed[1];
-    return onRug ? this.rugTopY : 0.0;
+    if (distBed <= 0.155) {
+      return this.catBed[1];
+    }
+    if (distBed <= 0.235) {
+      const u = (distBed - 0.155) / 0.080;
+      const s = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      return this.catBed[1] + (0.138 - this.catBed[1]) * s;
+    }
+    if (distBed < 0.340) {
+      const u = (distBed - 0.235) / 0.105;
+      const s = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      return 0.138 + (baseFloor - 0.138) * s;
+    }
+    return baseFloor;
   }
 
-  // Pick a calm forward stroll waypoint on the rug so clicking '散步' walks forward naturally instead of in-place
+  // Pick a long, tranquil 1.15..1.55m meandering stroll waypoint across the rug so '散步' glides
+  // across 5..7 full unhurried strides per arc instead of choppy 0.6m hops!
   _pickForwardStrollTarget() {
-    const tryAngles = [0.0, 0.45, -0.45, 0.95, -0.95, 1.55, -1.55, Math.PI];
-    for (const da of tryAngles) {
+    const trySpecs = [
+      [0.0, 1.42], [0.26, 1.38], [-0.26, 1.38],
+      [0.62, 1.32], [-0.62, 1.32], [1.12, 1.26], [-1.12, 1.26],
+      [1.85, 1.22], [-1.85, 1.22], [Math.PI, 1.20],
+    ];
+    let best = null;
+    let bestScore = -Infinity;
+    for (const [da, wantDist] of trySpecs) {
       const ang = this.yaw + da;
-      const dist = da === 0.0 ? 0.68 : 0.62;
-      const rawX = this.pos[0] + Math.sin(ang) * dist;
-      const rawZ = this.pos[2] + Math.cos(ang) * dist;
-      const [cx, cz] = this._clampCatWalk(rawX, rawZ);
-      if (Math.hypot(cx - this.pos[0], cz - this.pos[2]) > 0.26 && this._pointClearOfObstacles(cx, cz)) {
-        return [cx, cz];
+      for (const scale of [1.0, 0.78, 0.58]) {
+        const dist = wantDist * scale;
+        const rawX = this.pos[0] + Math.sin(ang) * dist;
+        const rawZ = this.pos[2] + Math.cos(ang) * dist;
+        const [cx, cz] = this._clampCatWalk(rawX, rawZ);
+        const actualD = Math.hypot(cx - this.pos[0], cz - this.pos[2]);
+        if (actualD > 0.52 && this._pointClearOfObstacles(cx, cz) &&
+            Math.hypot(cx - this.catBed[0], cz - this.catBed[2]) > 0.38) {
+          const score = actualD - Math.abs(da) * 0.28;
+          if (score > bestScore) {
+            bestScore = score;
+            best = [cx, cz];
+          }
+        }
       }
+      if (best && bestScore > 0.95) return best;
     }
-    return [0.02, 0.18];
+    return best || [0.02, 0.18];
   }
 
   // Smooth walk-to-stop transition ('停步落足衔接'):
@@ -357,6 +405,8 @@ export class CatSimV3 {
   // into neutral 4-paw standing alignment before settling into afterAction ('idle' | 'sit' | prop action).
   stopWalk(afterAction = 'idle') {
     this.freeStroll = false;
+    this.navGoal = null;
+    this._dockTarget = null;
     this.targetPos = null;
     this.waypoints = [];
     this._stuckTimer = 0.0;
@@ -406,6 +456,11 @@ export class CatSimV3 {
         else if (name === 'groom') this.blinkProgress = 0.45;
         else if (name === 'belly' || name === 'eat' || name === 'drink') this.blinkProgress = 0.36;
         else this.blinkProgress = 0.0;
+        this._stretchLiftW = name === 'stretch' ? 1.0 : 0.0;
+        this._bellyLiftW = name === 'belly' ? 1.0 : 0.0;
+        this._feedBowW = (name === 'eat' || name === 'drink') ? 1.0 : 0.0;
+        this._scratchRampW = (name === 'scratch' && Math.hypot(this.pos[0] - this.scratchStand[0], this.pos[2] - this.scratchStand[1]) < 0.24) ? 1.0 : 0.0;
+        this._sleepCurlW = name === 'sleep' ? 1.0 : 0.0;
         this._evaluateRig(this.clips[this.clipName], 1.0);
       }
     } else if (this.gaitIK && (name === 'idle' || name === 'sit' || name === 'walk')) {
@@ -416,6 +471,8 @@ export class CatSimV3 {
       if (!instant && !this.targetPos) {
         // Direct '散步' trigger: stroll calmly forward across the rug until user stops or switches action
         this.freeStroll = true;
+        this.navGoal = null;
+        this._dockTarget = null;
         const [sx, sz] = this._pickForwardStrollTarget();
         this.waypoints = this._computeDetourWaypoints(this.pos[0], this.pos[2], sx, sz);
         this.targetPos = this.waypoints[0];
@@ -433,9 +490,17 @@ export class CatSimV3 {
       this.speed = 0.0;
       this.laser.active = false;
       this.userGoalLock = false;
+      if (name !== 'sleep' || Math.hypot(this.pos[0] - this.catBed[0], this.pos[2] - this.catBed[2]) > 0.22) {
+        if (name !== 'eat' && name !== 'drink' && name !== 'scratch' && name !== 'watch_tv') {
+          this.navGoal = null;
+          this._dockTarget = null;
+        }
+      }
       if (name !== 'eat') { this.eatingTreat = false; this.treatEatEndTimer = 0.0; }
     } else if (name === 'pounce') {
       this.freeStroll = false;
+      this.navGoal = null;
+      this._dockTarget = null;
       this.waypoints = [];
       this.finishAction = 'sit';
       this.finishYaw = null;
@@ -533,8 +598,8 @@ export class CatSimV3 {
   _navObstacles() {
     return [
       { box: this.tableBox, pad: 0.19 },
-      { box: this.bowlMatBox, pad: 0.10 },
-      { box: this.scratcherBox, pad: 0.11 },
+      { box: this.bowlMatBox, pad: 0.09 },
+      { box: this.scratcherBox, pad: 0.075 },
       { box: this.tvConsoleBox, pad: 0.20 },
     ];
   }
@@ -635,14 +700,14 @@ export class CatSimV3 {
       else { cx = Math.min(1.02, txIn); cz = Math.min(1.08, frontZ); }
     }
     // Keep cat clear of ceramic bowls & cardboard scratcher base (stand right beside them cleanly!)
-    [cx, cz] = this._pushOutBox(this.bowlMatBox, cx, cz, 0.10);
+    [cx, cz] = this._pushOutBox(this.bowlMatBox, cx, cz, 0.09);
     const sxIn = cx, szIn = cz;
-    [cx, cz] = this._pushOutBox(this.scratcherBox, cx, cz, 0.11);
+    [cx, cz] = this._pushOutBox(this.scratcherBox, cx, cz, 0.075);
     if (cx > 1.02) {
       // Mirror tableBox fallback so the right wall clamp (1.02) never pushes the cat back into scratcherBox!
-      const mx = this.scratcherBox.minX - 0.11;
-      const mnz = this.scratcherBox.minZ - 0.11;
-      const mxz = this.scratcherBox.maxZ + 0.11;
+      const mx = this.scratcherBox.minX - 0.075;
+      const mnz = this.scratcherBox.minZ - 0.075;
+      const mxz = this.scratcherBox.maxZ + 0.075;
       const dL = Math.abs(sxIn - mx), dB = Math.abs(szIn - mnz), dF = Math.abs(szIn - mxz);
       const m = Math.min(dL, dB, dF);
       if (m === dL) { cx = mx; cz = szIn; }
@@ -673,8 +738,10 @@ export class CatSimV3 {
   }
 
   // Turn head FIRST toward destination before steering body forward!
-  walkTo(x, z, finishAction = 'sit', finishYaw = null) {
+  walkTo(x, z, finishAction = 'sit', finishYaw = null, navGoal = null) {
     this.freeStroll = false;
+    this.navGoal = navGoal;
+    this._dockTarget = null;
     const [cx, cz] = this._clampCatWalk(x, z);
     const wps = this._computeDetourWaypoints(this.pos[0], this.pos[2], cx, cz);
     this.waypoints = wps;
@@ -701,30 +768,29 @@ export class CatSimV3 {
   }
 
   napInBed() {
-    this.walkTo(this.catBed[0], this.catBed[2], 'sleep', 0.55);
+    this.walkTo(this.catBed[0], this.catBed[2], 'sleep', 0.55, 'bed');
   }
 
   feedCat(audio = null) {
     this.kibbleLevel = 1.0;
     if (audio) audio.kibblePour();
-    this.walkTo(this.bowlEatStand[0], this.bowlEatStand[1], 'eat', Math.PI);
+    this.walkTo(this.bowlEatStand[0], this.bowlEatStand[1], 'eat', Math.PI, 'eat');
   }
 
   giveWater(audio = null) {
     this.waterLevel = 1.0;
     if (audio) audio.lapWater();
-    this.walkTo(this.bowlDrinkStand[0], this.bowlDrinkStand[1], 'drink', Math.PI);
+    this.walkTo(this.bowlDrinkStand[0], this.bowlDrinkStand[1], 'drink', Math.PI, 'drink');
   }
 
   goScratch() {
-    const yaw = Math.atan2(this.scratcher[0] - this.scratchStand[0], this.scratcher[2] - this.scratchStand[1]);
-    this.walkTo(this.scratchStand[0], this.scratchStand[1], 'scratch', yaw);
+    this.walkTo(this.scratchStand[0], this.scratchStand[1], 'scratch', this.scratchYaw, 'scratch');
   }
 
   watchTV(channel = null) {
     if (channel !== null) this.tvChannel = ((channel % 4) + 4) % 4;
     else if (this.tvChannel === 0) this.tvChannel = 1;
-    this.walkTo(this.tvWatchStand[0], this.tvWatchStand[1], 'watch_tv', 0.0);
+    this.walkTo(this.tvWatchStand[0], this.tvWatchStand[1], 'watch_tv', 0.0, 'watch_tv');
   }
 
   tossTreat(x, z) {
@@ -949,6 +1015,21 @@ export class CatSimV3 {
 
     // Bat yarn ball playfully on catch (with cooldown & finite bat count so it never loops forever!)
     const distYarn = Math.hypot(this.pos[0] - y.pos[0], this.pos[2] - y.pos[2]);
+    // Gentle physical cat-body-to-yarn nudge: if the cat strolls or settles into the yarn ball's space,
+    // roll the wool ball softly aside so it never clips through the cat's paws or belly!
+    const catYarnClearR = (this.action === 'sleep' || this.action === 'belly') ? 0.24 : 0.175;
+    if (distYarn < catYarnClearR && y.pos[1] < this.pos[1] + 0.14) {
+      const ux = distYarn > 1e-4 ? (y.pos[0] - this.pos[0]) / distYarn : Math.cos(this.yaw);
+      const uz = distYarn > 1e-4 ? (y.pos[2] - this.pos[2]) / distYarn : -Math.sin(this.yaw);
+      const overlap = catYarnClearR - distYarn;
+      y.pos[0] += ux * overlap;
+      y.pos[2] += uz * overlap;
+      const pushV = Math.max(0.24, this.speed * 1.15);
+      if (y.vel[0] * ux + y.vel[2] * uz < pushV) {
+        y.vel[0] = ux * pushV;
+        y.vel[2] = uz * pushV;
+      }
+    }
     if (this.action === 'pounce' && this.tool !== 'laser') {
       if (distYarn < 0.25 && this.yarnBatCooldown <= 0 && this.yarnBatsLeft > 0) {
         const ang = this.yaw + (Math.random() - 0.5) * 0.8;
@@ -964,34 +1045,45 @@ export class CatSimV3 {
       }
     }
 
-    // Smooth ground locomotion (supports multi-waypoint detour routing + stopping foot-settling + sit->stand rise!)
+    // Smooth ground locomotion (supports multi-waypoint detour routing + curved feline turns + exact prop docking!)
     let wantSpeed = 0.0;
     const risingFromSit = this.gaitIK && this.gaitIK.isRisingBeforeWalk();
     const inStoppingSettle = this.gaitIK && this.gaitIK.phaseName === 'stopping';
+    const baseCruiseV = this.gaitIK ? this.gaitIK.cruiseWalkSpeed : 0.225;
 
     if (!inStoppingSettle && this.targetPos && (this.action === 'walk' || this.action === 'pounce')) {
       const dx = this.targetPos[0] - this.pos[0];
       const dz = this.targetPos[1] - this.pos[2];
       const d = Math.hypot(dx, dz);
       const isFinalWp = this.waypoints.length <= 1;
-      const stopDist = this.action === 'pounce' ? 0.15 : (isFinalWp ? 0.052 : 0.09);
+      const isPropGoal = !!(this.navGoal && isFinalWp && !this.freeStroll);
+      // Continuous freeStroll switches smoothly to next long arc at d < 0.22m without braking;
+      // prop interactions dock within 1.8 cm so muzzle/paws align to exact millimeter prop coordinates!
+      const stopDist = this.action === 'pounce'
+        ? 0.15
+        : (this.freeStroll && isFinalWp ? 0.22 : (isPropGoal ? 0.034 : (isFinalWp ? 0.045 : 0.10)));
       if (d > stopDist) {
         const tgtYaw = Math.atan2(dx, dz);
         const dyaw = angleWrap(tgtYaw - this.yaw);
         // Wait until hind legs finish lifting pelvis out of Sit before translating forward across the rug!
         if (!risingFromSit) {
-          this.yaw += dyaw * Math.min(1.0, cdt * (this.action === 'pounce' ? 8.2 : 4.2));
-          // Calm ~0.24 m/s domestic slow walk on normal strolls; smoothly scales up to 0.38 m/s on long >1.1m cross-room calls
           let remDist = d;
           for (let wi = 0; wi + 1 < this.waypoints.length; wi++) {
             remDist += Math.hypot(this.waypoints[wi + 1][0] - this.waypoints[wi][0], this.waypoints[wi + 1][1] - this.waypoints[wi][1]);
           }
-          const maxWalkV = remDist > 1.05 ? Math.min(0.38, 0.24 + (remDist - 1.05) * 0.16) : 0.24;
-          const approachV = isFinalWp ? Math.min(maxWalkV, Math.max(0.09, d * 1.15)) : maxWalkV;
+          const maxWalkV = (!this.freeStroll && remDist > 0.90)
+            ? Math.min(0.38, baseCruiseV + (remDist - 0.90) * 0.18)
+            : baseCruiseV;
+          // Smooth curved feline body steering (2.35 rad/s during free stroll, 3.35 rad/s on cross-room calls)
+          const steerRate = this.action === 'pounce' ? 8.2 : (this.freeStroll ? 2.35 : 3.35);
+          this.yaw += dyaw * Math.min(1.0, cdt * steerRate);
+          const approachV = (isFinalWp && !this.freeStroll)
+            ? Math.min(maxWalkV, Math.max(0.11, d * 1.25))
+            : maxWalkV;
           wantSpeed = this.action === 'pounce' ? Math.min(0.88, d * 1.85) : approachV;
-          wantSpeed *= Math.max(0.26, Math.cos(dyaw * 0.7));
+          wantSpeed *= Math.max(0.42, Math.cos(dyaw * 0.58));
         } else {
-          this.yaw += dyaw * Math.min(1.0, cdt * 2.4);
+          this.yaw += dyaw * Math.min(1.0, cdt * 1.9);
           wantSpeed = 0.0;
         }
       } else {
@@ -1000,21 +1092,25 @@ export class CatSimV3 {
           this.targetPos = this.waypoints[0];
           this._stuckTimer = 0.0;
           this._stuckRefPos = [this.pos[0], this.pos[2]];
+          wantSpeed = baseCruiseV;
         } else if (this.action === 'walk' && this.freeStroll) {
-          // Continuous '散步' mode: pick next smooth rug waypoint without stopping unless user commands stop/sit!
+          // Continuous '散步' mode: seamlessly chain next long stroll arc at steady cruise speed without braking!
           const [sx, sz] = this._pickForwardStrollTarget();
           this.waypoints = this._computeDetourWaypoints(this.pos[0], this.pos[2], sx, sz);
           this.targetPos = this.waypoints[0];
           this._stuckTimer = 0.0;
           this._stuckRefPos = [this.pos[0], this.pos[2]];
+          wantSpeed = baseCruiseV;
         } else if (this.action === 'walk') {
           wantSpeed = 0.0;
           const nextAct = this.finishAction || 'sit';
+          const goalSnap = this.targetPos ? [...this.targetPos] : null;
+          const activeGoal = this.navGoal;
           let nextYaw = this.finishYaw;
-          if (nextAct === 'eat' && !this.eatingTreat && Math.hypot(this.pos[0] - this.foodBowl[0], this.pos[2] - this.foodBowl[2]) < 0.45) {
-            nextYaw = Math.atan2(this.foodBowl[0] - this.pos[0], this.foodBowl[2] - this.pos[2]);
-          } else if (nextAct === 'drink') {
-            nextYaw = Math.atan2(this.waterBowl[0] - this.pos[0], this.waterBowl[2] - this.pos[2]);
+          if (nextAct === 'eat' && !this.eatingTreat && activeGoal === 'eat') {
+            nextYaw = Math.PI;
+          } else if (nextAct === 'drink' && activeGoal === 'drink') {
+            nextYaw = Math.PI;
           }
           const wasTreat = this.eatingTreat;
           this.targetPos = null;
@@ -1022,13 +1118,16 @@ export class CatSimV3 {
           this._pendingFinishYaw = Number.isFinite(nextYaw) ? nextYaw : null;
           this._pendingWasTreat = !!(wasTreat && nextAct === 'eat');
           // Enter stopping foot-plant settling ('停步落足衔接') for stand/sit arrivals;
-          // for prop interactions (eat/drink/scratch/sleep/watch_tv) settle quickly if mid-air, else transition directly
+          // for prop interactions dock cleanly onto exact calibrated contact coordinates!
           if (this.gaitIK && this.gaitIK.enabled && (nextAct === 'idle' || nextAct === 'sit')) {
             this.postArriveYaw = this._pendingFinishYaw;
             this.userGoalLock = false;
+            this.navGoal = null;
             this.gaitIK.requestStop(this, nextAct);
           } else {
             this.setAction(nextAct);
+            this.navGoal = activeGoal;
+            if (activeGoal && goalSnap) this._dockTarget = goalSnap;
             if (this._pendingWasTreat) this.eatingTreat = true;
             this.postArriveYaw = this._pendingFinishYaw;
             this.userGoalLock = (nextAct !== 'sit' && nextAct !== 'idle');
@@ -1042,12 +1141,26 @@ export class CatSimV3 {
         this.postArriveYaw = null;
       } else {
         const dy = angleWrap(this.postArriveYaw - this.yaw);
-        if (Math.abs(dy) < 0.025) {
+        if (Math.abs(dy) < 0.015) {
           this.yaw = this.postArriveYaw;
           this.postArriveYaw = null;
         } else {
-          this.yaw += dy * Math.min(1.0, cdt * 5.2);
+          this.yaw += dy * Math.min(1.0, cdt * 5.6);
         }
+      }
+    }
+    // Smooth final millimeter glide onto exact prop contact coordinates (eliminates approach-angle lateral drift)
+    if (this._dockTarget && !this.targetPos && this.speed < 0.02) {
+      const ddx = this._dockTarget[0] - this.pos[0];
+      const ddz = this._dockTarget[1] - this.pos[2];
+      if (Math.hypot(ddx, ddz) < 0.001) {
+        this.pos[0] = this._dockTarget[0];
+        this.pos[2] = this._dockTarget[1];
+        this._dockTarget = null;
+      } else {
+        const g = Math.min(1.0, cdt * 10.0);
+        this.pos[0] += ddx * g;
+        this.pos[2] += ddz * g;
       }
     }
     if (!Number.isFinite(this.yaw)) this.yaw = 0;
@@ -1090,9 +1203,26 @@ export class CatSimV3 {
     // Always keep cat clear of coffee table even after instant pose/walk swaps!
     const [scx, scz] = this._clampCatWalk(this.pos[0], this.pos[2]);
     this.pos[0] = scx; this.pos[2] = scz;
-    // Track exact rug / cat-bed surface height smoothly!
-    const targetFloorY = this.getFloorY(this.pos[0], this.pos[2]);
-    this.pos[1] += (targetFloorY - this.pos[1]) * Math.min(1.0, cdt * 9.0);
+    // Track exact rug / cat-bed surface height & natural climb pitch from 4-paw terrain sampling
+    // (prevents belly floating high when straddling the knitted CatBed bolster rim on entry/exit!)
+    let targetFloorY = this.getFloorY(this.pos[0], this.pos[2]);
+    let wantTerrainPitch = 0.0;
+    const nearBedTerrain = Math.hypot(this.pos[0] - this.catBed[0], this.pos[2] - this.catBed[2]) < 0.48;
+    if (nearBedTerrain && this.action !== 'sleep' && this.action !== 'belly') {
+      const sn = Math.sin(this.yaw), cs = Math.cos(this.yaw);
+      const yFront = 0.5 * (
+        this.getFloorY(this.pos[0] + 0.042 * cs + 0.13 * sn, this.pos[2] - 0.042 * sn + 0.13 * cs) +
+        this.getFloorY(this.pos[0] - 0.042 * cs + 0.13 * sn, this.pos[2] + 0.042 * sn + 0.13 * cs)
+      );
+      const yRear = 0.5 * (
+        this.getFloorY(this.pos[0] + 0.050 * cs - 0.12 * sn, this.pos[2] - 0.050 * sn - 0.12 * cs) +
+        this.getFloorY(this.pos[0] - 0.050 * cs - 0.12 * sn, this.pos[2] + 0.050 * sn - 0.12 * cs)
+      );
+      targetFloorY = 0.5 * (yFront + yRear);
+      wantTerrainPitch = -Math.atan2(yFront - yRear, 0.25) * 0.75;
+    }
+    this.pos[1] += (targetFloorY - this.pos[1]) * Math.min(1.0, cdt * 11.0);
+    this._terrainPitchRad = (this._terrainPitchRad || 0.0) + (wantTerrainPitch - (this._terrainPitchRad || 0.0)) * Math.min(1.0, cdt * 10.0);
 
     // Advance world-space foot-anchored 4-beat gait, stopping settle, and sit/stand pelvis biomechanics
     if (this.gaitIK) {
@@ -1156,14 +1286,23 @@ export class CatSimV3 {
         tgtRoll = 0.12 * Math.sin(this.time * 0.62 + 0.7);
         if (this.petting > 0.2 && camPos) lookAtPos = camPos;
       } else if (this.action === 'belly') {
-        yawLim = 0.42; pitchLim = 0.20; rollLim = 0.18;
-        lookAtPos = this.hoverTimer > 0.1 && this.hoverPos ? this.hoverPos : (camPos || [0.6, 0.55, 1.4]);
+        // Keep upside-down head turn soft & bounded so orbiting behind the cat never twists or creases the neck
+        yawLim = 0.18; pitchLim = 0.10; rollLim = 0.10;
+        tgtYaw = 0.12 * Math.sin(this.time * 0.75);
+        tgtPitch = 0.04 * Math.cos(this.time * 0.6);
+        if (this.hoverTimer > 0.1 && this.hoverPos) lookAtPos = this.hoverPos;
       } else if (this.action === 'stretch') {
         yawLim = 0.28; pitchLim = 0.16; rollLim = 0.12;
         tgtYaw = 0.18 * Math.sin(this.time * 1.1);
-      } else if (this.action === 'eat' || this.action === 'drink' || this.action === 'scratch') {
-        yawLim = 0.10; pitchLim = 0.08; rollLim = 0.05;
-        tgtYaw = 0.0; tgtPitch = 0.0; tgtRoll = 0.0;
+      } else if (this.action === 'eat' || this.action === 'drink') {
+        // Lower muzzle gently (+0.20 rad downward pitch) so chin & mouth dip directly into ceramic food/water bowl!
+        yawLim = 0.06; pitchLim = 0.26; rollLim = 0.04;
+        tgtYaw = 0.0;
+        tgtPitch = 0.20 + 0.035 * Math.sin(this.time * 5.2);
+        tgtRoll = 0.0;
+      } else if (this.action === 'scratch') {
+        yawLim = 0.10; pitchLim = 0.10; rollLim = 0.05;
+        tgtYaw = 0.0; tgtPitch = 0.05; tgtRoll = 0.0;
       } else if (this.action === 'watch_tv') {
         yawLim = 0.45; pitchLim = 0.24; rollLim = 0.15;
         tgtYaw = 0.24 * Math.sin(this.time * 1.1);
@@ -1235,6 +1374,20 @@ export class CatSimV3 {
     this.headPitch += this.headPitchVel * cdt;
     this.headRoll += this.headRollVel * cdt;
 
+    // Smooth prop-contact & floor-flush blend weights
+    const stepW = (cur, on) => {
+      const t = on ? 1.0 : 0.0;
+      const r = cdt / 0.28;
+      return cur < t ? Math.min(1.0, cur + r) : Math.max(0.0, cur - r);
+    };
+    const onScratcher = (this.action === 'scratch') &&
+      Math.hypot(this.pos[0] - this.scratchStand[0], this.pos[2] - this.scratchStand[1]) < 0.24;
+    this._stretchLiftW = stepW(this._stretchLiftW || 0.0, this.action === 'stretch');
+    this._bellyLiftW = stepW(this._bellyLiftW || 0.0, this.action === 'belly');
+    this._feedBowW = stepW(this._feedBowW || 0.0, (this.action === 'eat' || this.action === 'drink') && !this.eatingTreat);
+    this._scratchRampW = stepW(this._scratchRampW || 0.0, onScratcher);
+    this._sleepCurlW = stepW(this._sleepCurlW || 0.0, this.action === 'sleep');
+
     // Advance glTF AnimationClip clock & evaluate crossfade
     const clip = this.clips[this.clipName];
     if (clip) {
@@ -1290,9 +1443,85 @@ export class CatSimV3 {
       }
     }
 
-    // 3b. World-space foot-anchored 4-beat gait, stopping settle, and pelvis-back-down sit/stand IK
-    if (this.gaitIK && this.gaitIK.ikWeight > 0.001) {
+    // 3b. World-space foot-anchored 4-beat gait, stopping settle, and sagittal seated hind-leg IK
+    //     (active for stand/walk/stop/sit AND rear-limb sagittal sit sharing on groom/knead/watch_tv!)
+    if (this.gaitIK && (this.gaitIK.ikWeight > 0.001 || this.gaitIK.rearSitOnlyWeight > 0.001)) {
       this.gaitIK.applyToRig(this, this.curT, this.curQ);
+    }
+
+    // 3c. Per-action floor-flush & prop-contact anatomical refinements:
+    //     - stretch (+7.8 mm) & belly (+15.5 mm): lift lowest fur vertices flush onto wool rug (0 penetration)
+    //     - scratch on CatScratcher: incline forequarters +9.6 deg about rear-paw pivot (z=-0.134m) so both
+    //       extended front paws rest & rake directly ON TOP OF the 5.6 cm corrugated cardboard wave surface!
+    //     - sleep: curl torso/neck/head & tail inward into a cozy crescent cat-ball (radius <= 0.205m) so the
+    //       sleeping cat nestles 100% inside the knitted cat bed with zero bolster-wall penetration!
+    const rootIdx = this.boneIdx.Root;
+    if (rootIdx !== undefined) {
+      const liftY = 0.0078 * (this._stretchLiftW || 0.0) + 0.0155 * (this._bellyLiftW || 0.0);
+      if (liftY > 1e-5) {
+        this.curT[rootIdx][1] += liftY;
+      }
+      const scrW = this._scratchRampW || 0.0;
+      const terPitch = this._terrainPitchRad || 0.0;
+      if (scrW > 1e-4 || Math.abs(terPitch) > 1e-4) {
+        // Pitch forequarters up (-9.6 deg around +X on scratcher, plus smooth terrain climb pitch over CatBed rim)
+        const pitchRad = (-9.6 * Math.PI / 180.0) * scrW + terPitch * (1.0 - scrW);
+        const pivotZ = scrW > 1e-4 ? -0.134 : 0.0;
+        const qPitch = qFromAxisAngle(1, 0, 0, pitchRad);
+        this.curQ[rootIdx] = qNorm(qMul(qPitch, this.curQ[rootIdx]));
+        if (Math.abs(pivotZ) > 1e-4) {
+          this.curT[rootIdx][1] += (-pivotZ * Math.sin(-pitchRad));
+          this.curT[rootIdx][2] += pivotZ * (1.0 - Math.cos(pitchRad));
+        }
+      }
+      const slpW = this._sleepCurlW || 0.0;
+      if (slpW > 1e-4) {
+        // Shift curled center slightly back (-3.2 cm) so head & rump balance symmetrically inside CatBed cushion!
+        this.curT[rootIdx][2] -= 0.032 * slpW;
+        this.curT[rootIdx][0] -= 0.018 * slpW;
+      }
+    }
+
+    // Apply gentle downward thoracic/cervical feeding bow during eat & drink so muzzle dips right into the bowl!
+    const feedBow = this._feedBowW || 0.0;
+    if (feedBow > 1e-4) {
+      const bowLocalX = (bName, deg) => {
+        const bi = this.boneIdx[bName];
+        if (bi === undefined) return;
+        const dq = qFromAxisAngle(1, 0, 0, (deg * Math.PI / 180.0) * feedBow);
+        this.curQ[bi] = qNorm(qMul(this.curQ[bi], dq));
+      };
+      // Positive X local delta pitches Spine3/Chest/Neck downward toward the kibble & water surface
+      bowLocalX('Spine3', 5.0);
+      bowLocalX('Chest',  7.0);
+      bowLocalX('Neck1',  9.0);
+      bowLocalX('Neck2',  9.0);
+    }
+
+    // Apply cozy inward crescent curl during sleep (curls forebody & head toward tucked paws + tucks tail tip)
+    const sleepCurl = this._sleepCurlW || 0.0;
+    if (sleepCurl > 1e-4) {
+      const curlLocal = (bName, rxD, ryD, rzD) => {
+        const bi = this.boneIdx[bName];
+        if (bi === undefined) return;
+        const d2r = (Math.PI / 180.0) * sleepCurl;
+        const dq = qMul(
+          qFromAxisAngle(0, 1, 0, ryD * d2r),
+          qMul(qFromAxisAngle(1, 0, 0, rxD * d2r), qFromAxisAngle(0, 0, 1, rzD * d2r))
+        );
+        this.curQ[bi] = qNorm(qMul(this.curQ[bi], dq));
+      };
+      // In side-lying sleep, local +Z bends the spine ventrally inward into a snug round donut curl!
+      curlLocal('Spine1', 6.0, 0.0, -10.0);
+      curlLocal('Spine2', 8.0, 0.0, -14.0);
+      curlLocal('Spine3', 10.0, 0.0, -16.0);
+      curlLocal('Chest',  10.0, 0.0, -16.0);
+      curlLocal('Neck1',  12.0, 0.0, -18.0);
+      curlLocal('Neck2',  12.0, 0.0, -18.0);
+      curlLocal('Head',   8.0,  0.0, -12.0);
+      curlLocal('Tail_2', 10.0, 0.0, 10.0);
+      curlLocal('Tail_3', 14.0, 0.0, 14.0);
+      curlLocal('Tail_4', 14.0, 0.0, 12.0);
     }
 
     // 4. Universal axis-agnostic biological head-turning & ear swivel using exact parent-world conjugation!

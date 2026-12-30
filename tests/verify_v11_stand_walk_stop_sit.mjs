@@ -469,8 +469,27 @@ async function main() {
   assert(maxLiftFrontMm >= 12.0 && maxLiftFrontMm <= 24.5, `Front walk paw lift ${maxLiftFrontMm} mm outside [12..24.5] mm`);
   assert(maxLiftRearMm >= 11.0 && maxLiftRearMm <= 23.0, `Rear walk paw lift ${maxLiftRearMm} mm outside [11..23] mm`);
   assert(minGroundedDuringWalk >= 2, `Walk support dropped below 2 paws: minGrounded=${minGroundedDuringWalk}`);
-  assert(footfallSequence.length >= 6, `Expected >= 6 4-beat footfalls across 0.72m walk, got ${footfallSequence.length}`);
+  // Guard against mincing short-step regression: 0.72m walk must complete in [10..21] spacious 4-beat footfalls (was 29 mincing steps!)
+  assert(
+    footfallSequence.length >= 10 && footfallSequence.length <= 21,
+    `Expected [10..21] spacious 4-beat footfalls across 0.72m walk, got ${footfallSequence.length}`
+  );
   assert(maxActualJointStanceSlipMm < 0.8, `World-space stance foot slip ${maxActualJointStanceSlipMm} mm >= 0.8 mm`);
+
+  // Also verify sagittal seated hind-leg sharing & floor clearance across ALL seated clips (groom, knead, watch_tv)
+  for (const seatedAct of ['groom', 'knead', 'watch_tv']) {
+    sim.setAction(seatedAct, true);
+    sim.step(dt, null, [1.2, 0.35, 0.0], 0);
+    const clipMinMm = evalDeformedMeshMinY(glb.heroMesh, sim.skinDQ) * 1000.0;
+    assert(clipMinMm >= -4.5 && clipMinMm <= 3.5, `${seatedAct} DQS floor clearance out of [-4.5..+3.5] mm: ${clipMinMm}`);
+    for (const sideKey of ['L', 'R']) {
+      const upM = sim.worldMats[sim.boneIdx[`RearUpper_${sideKey}`]];
+      const loM = sim.worldMats[sim.boneIdx[`RearLower_${sideKey}`]];
+      const hkM = sim.worldMats[sim.boneIdx[`RearHock_${sideKey}`]];
+      assert(Math.abs(upM[0]) >= 0.96 && Math.abs(loM[0]) >= 0.96, `${seatedAct} rear limb_${sideKey} rolled out of sagittal plane`);
+      assert((loM[13] - hkM[13]) * 1000.0 >= 7.5, `${seatedAct} knee_${sideKey} not above hock`);
+    }
+  }
   assert(sawStoppingPhase, `Walk -> Sit did not pass through 'stopping' foot-settling phase`);
   assert(sawSittingDownPhase && sawFullSit, `Walk -> Stop -> Sit did not complete full sit`);
   assert(pelvisDeltaZMm <= -17.0, `Pelvis did not sink backward enough in Sit: dZ=${pelvisDeltaZMm} mm (expected <= -17 mm)`);

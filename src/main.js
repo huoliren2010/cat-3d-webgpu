@@ -284,6 +284,13 @@ async function boot() {
       Math.max(0.08, tgt[1] + sp * cam.dist + 0.08),
       Math.max(-1.96, Math.min(2.64, tgt[2] + Math.cos(cam.yaw) * cp * cam.dist)),
     ];
+    // Prevent low orbit camera angles (e.g. rear-oblique around CatBed) from clipping inside the sofa volume!
+    if (pos[1] < 0.90 && pos[0] > -0.90 && pos[0] < 0.90 && pos[2] < -1.10 && pos[2] > -1.94) {
+      const dFront = Math.abs(pos[2] - (-1.10));
+      const dLeft = Math.abs(pos[0] - (-0.90));
+      if (dLeft < dFront) pos[0] = -0.90;
+      else pos[2] = -1.10;
+    }
     return { pos, tgt };
   }
 
@@ -753,16 +760,28 @@ async function boot() {
     if (tvBar) tvBar.classList.toggle('open', showTV);
     if (hintBar) hintBar.classList.toggle('hide-tv', showTV);
     const isStopping = !!(sim.gaitIK && sim.gaitIK.ikWeight > 0.5 && sim.gaitIK.phaseName === 'stopping');
-    document.querySelectorAll('[data-action]').forEach((el) => el.classList.toggle('active', !isStopping && el.dataset.action === sim.action));
+    const inCatBed = Math.hypot(sim.pos[0] - sim.catBed[0], sim.pos[2] - sim.catBed[2]) < 0.22;
+    const activeGoal = sim.navGoal;
+    document.querySelectorAll('[data-action]').forEach((el) => {
+      const act = el.dataset.action;
+      let isOn = !isStopping && act === sim.action;
+      // When walking toward a spatial prop destination (去猫窝/喂食/喝水/磨爪/看电视), highlight the destination button instead of '散步'
+      if (act === 'walk' && activeGoal) isOn = false;
+      // Distinguish '呼噜睡' (in-place rug sleep) from '去猫窝' (sleeping inside CatBed)
+      if (act === 'sleep' && (activeGoal === 'bed' || inCatBed)) isOn = false;
+      el.classList.toggle('active', isOn);
+    });
     if (btnStopEl) btnStopEl.classList.toggle('active', isStopping);
+    const btnBed = document.getElementById('btnBed');
+    if (btnBed) btnBed.classList.toggle('active', activeGoal === 'bed' || (sim.action === 'sleep' && inCatBed));
     const btnTV = document.getElementById('btnTV');
-    if (btnTV) btnTV.classList.toggle('active', sim.action === 'watch_tv');
+    if (btnTV) btnTV.classList.toggle('active', activeGoal === 'watch_tv' || sim.action === 'watch_tv');
     const btnFeed = document.getElementById('btnFeed');
-    if (btnFeed) btnFeed.classList.toggle('active', sim.action === 'eat');
+    if (btnFeed) btnFeed.classList.toggle('active', activeGoal === 'eat' || sim.action === 'eat');
     const btnWater = document.getElementById('btnWater');
-    if (btnWater) btnWater.classList.toggle('active', sim.action === 'drink');
+    if (btnWater) btnWater.classList.toggle('active', activeGoal === 'drink' || sim.action === 'drink');
     const btnScratch = document.getElementById('btnScratch');
-    if (btnScratch) btnScratch.classList.toggle('active', sim.action === 'scratch');
+    if (btnScratch) btnScratch.classList.toggle('active', activeGoal === 'scratch' || sim.action === 'scratch');
     syncTVButtons();
   };
 
