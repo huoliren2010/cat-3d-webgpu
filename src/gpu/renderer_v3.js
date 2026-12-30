@@ -116,12 +116,21 @@ function normProbeFace(p, fallback) {
 }
 
 export class CatRendererV3 {
-  constructor(canvas, device, ctx, swapFormat, catGlb, roomGlb, yarnGlb, shaders, assets = {}, cloudPropsGlb = null, treatGlb = null) {
+  constructor(canvas, device, ctx, swapFormat, catGlb, roomGlb, yarnGlb, shaders, assets = {}, cloudPropsGlb = null, treatGlb = null, renderOpts = {}) {
     this.canvas = canvas;
     this.device = device;
     this.ctx = ctx;
     this.swapFormat = swapFormat;
     this.frameIdx = 0;
+
+    // Optional hardware WebGPU low-load resolution & shell scaling (?res=0.5 / ?low=1):
+    // Keeps 100% hardware WebGPU shaders, CSS layout, DOM hitboxes & 1.0x simulation speed while reducing pixel fill!
+    this.lowLoadMode = !!renderOpts.lowLoad;
+    const initScale = Number.isFinite(renderOpts.renderScale) ? renderOpts.renderScale : (this.lowLoadMode ? 0.5 : 1.0);
+    this.renderScale = Math.max(0.25, Math.min(2.0, initScale));
+    this.shellOverride = Number.isFinite(renderOpts.shells) && renderOpts.shells >= 8
+      ? Math.min(64, renderOpts.shells | 0)
+      : (this.lowLoadMode ? 24 : null);
 
     // Mood: 0 = Sunlit Afternoon Day, 1 = Golden Hour Sunset, 2 = Cozy 2700K Midnight
     this.mood = 0;
@@ -129,7 +138,7 @@ export class CatRendererV3 {
     this.targetNight = 0.0;
     this.goldenMix = 0.0;
     this.targetGolden = 0.0;
-    this.shellCount = 48;
+    this.shellCount = this.shellOverride || 48;
     this.globalRuffle = 0.0;
     this.targetGlobalRuffle = 0.0;
     this.lastInvViewProj = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
@@ -169,8 +178,8 @@ export class CatRendererV3 {
     this.tEnvDay = makeTexFromBitmap(device, assets.envDayBmp, [195, 190, 178, 255]);
     this.tEnvNight = makeTexFromBitmap(device, assets.envNightBmp, [22, 28, 48, 255]);
 
-    // Shadow depth map (2048²)
-    this.shadowSize = 2048;
+    // Shadow depth map (2048² default, 1024² in ?low=1 low-load hardware WebGPU verification mode)
+    this.shadowSize = Number.isFinite(renderOpts.shadowSize) ? (renderOpts.shadowSize | 0) : (this.lowLoadMode ? 1024 : 2048);
     this.shadowTex = device.createTexture({
       size: [this.shadowSize, this.shadowSize], format: 'depth32float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
@@ -537,12 +546,25 @@ export class CatRendererV3 {
     };
   }
 
+  setRenderScale(scale = 1.0, shellOverride = undefined) {
+    if (Number.isFinite(scale)) {
+      this.renderScale = Math.max(0.25, Math.min(2.0, scale));
+    }
+    if (shellOverride !== undefined) {
+      this.shellOverride = (Number.isFinite(shellOverride) && shellOverride >= 8)
+        ? Math.min(64, shellOverride | 0)
+        : null;
+    }
+    this.resize(this.canvas.clientWidth || window.innerWidth, this.canvas.clientHeight || window.innerHeight);
+  }
+
   resize(w, h) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const effScale = baseDpr * (this.renderScale || 1.0);
     const maxDim = (this.device.limits && this.device.limits.maxTextureDimension2D) || 8192;
-    const nw = Math.min(maxDim, Math.max(2, Math.floor(w * dpr)));
-    const nh = Math.min(maxDim, Math.max(2, Math.floor(h * dpr)));
-    this.shellCount = w < 760 ? 32 : 48; // Plush 48-layer desktop / 32-layer mobile volumetric fur shells for domestic shorthair Orange Tabby!
+    const nw = Math.min(maxDim, Math.max(2, Math.floor(w * effScale)));
+    const nh = Math.min(maxDim, Math.max(2, Math.floor(h * effScale)));
+    this.shellCount = this.shellOverride || (w < 760 ? 32 : 48); // Plush 48-layer desktop / 32-layer mobile (or ?low=1 24-layer) fur shells!
     if (this.hdrTex && nw === this.width && nh === this.height) return;
     this.width = nw;
     this.height = nh;

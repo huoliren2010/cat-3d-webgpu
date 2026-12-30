@@ -334,3 +334,12 @@
 - **治本修复**：在 QuadrupedGaitIK 新增二阶段下蹲转侧蜷解算器 _applySleepPosture（先四爪下蹲进内垫再 88 度侧翻、颈椎 +41..+51 度矢状释放使右颊贴垫 3.6 mm、前爪自然置于下巴前侧与后半身收拢后爪保持 11.8 cm 分离、尾部用限角无扭转 _aimBoneSagittal 包裹使全网格包络半径 <= 23.3 cm），并在 CatSimV3.getFloorY 建模猫窝凹碗与 +45 度正门低缺口（9.3 cm）及取消入睡后 166 度人工旋转。
 - **回归验证**：tests/verify_v11_stand_walk_stop_sit.mjs 第 6 节正常速度 napInBed() 全程仿真 + 17548 顶点 DQS 断言（sleepMinY=-1.26mm、headCheekMinY=3.56mm<=6.5mm、maxWorldBedR=23.33cm<=23.5cm、frontToRearSep=11.78cm>=10.5cm）及 30FPS 1.0x 低侧视/低后斜全程进窝至静止录像。
 - **禁止反模式**：严禁对昂首站姿扫描骨骼直接纯侧翻充当睡姿而不释放颈椎屈曲；严禁在侧翻骨盆下对尾链用无约束 shortestArcQuat 跨越 >90 度弯折；严禁仅凭中高机位俯视截图放行凹陷家具接触而不核查贴地低侧视/低后斜与网格级水平包络半径。
+
+### LL-036 | 2026-12-30 | 后台非活跃浏览器窗格 rAF 1Hz 限流叠加 dt 单步截断导致 20 倍慢放超时与 autoMode 导航途中防打断
+- **影响范围**：WebGPU 实时交互循环墙钟时间同步、Orca 内置浏览器后台真实输入自动化验收、普通 UI autoMode 导航保护
+- **故障现象**：在 Orca 内置后台浏览器中用真实按钮依次点击去猫窝/喂食/喝水/磨爪/看电视时，固定墙钟等待后猫咪仍在半路行走（5 秒仅前进 1.7 cm），持续等待到位触发 Orca runtime 超时。
+- **根因层**：1. 主根因（后台合成限流）：Orca 后台浏览器窗格虽 visibilityState='visible'，但未处于前台屏幕合成时 Chromium 将 requestAnimationFrame 限流至 1.0 Hz（3.1s 仅触发 3 帧），而 main.js 原循环仅靠 rAF 驱动且将单帧 dt 截断为 Math.min(0.05, rawDt) 未做子步追赶，导致 1 秒墙钟仅推进 0.05 秒物理时间（20 倍慢放，6 秒路程需 120 秒墙钟）；2. 次要导航隐患（普通 UI autoMode=true）：连续点击导航按钮时已在 walk 状态未重置 autoIdleSec，且行走途中 autoIdleSec 仍在累加，跨 12 秒阈值可能被自治随机动作中途打断。
+- **为何漏审**：此前无头 QA 脚本主要通过 stepSim(dt) 手动步进物理时钟，未在后台非前台合成的 Orca 嵌入式浏览器中测真实墙钟 rAF 帧率。
+- **治本修复**：1. 在 main.js 采用 VSync rAF 为主 + 33ms 后台看门狗（仅当帧间隔 >=46ms 即 rAF 被限流时介入）+ <=1/60s 墙钟子步累加器（上限 0.50s），严格保持 1.000x 真实模拟速度不加速不慢放，并在状态变更帧即时刷新 DOM 与 body[data-sim-action][data-nav-arrived]；2. 在 renderer_v3.js 支持 ?res=0.5 与 ?low=1 硬件 WebGPU 低分辨率降载模式（像素填充降 75%，CSS 布局与真实点击命中不变）；3. 在 cat_sim_v3.js 的 walkTo 与导航在途期间锁定 autoIdleSec=0 并延长用户触发道具驻留期至 20s。
+- **回归验证**：在 Orca 内置浏览器打开 ?res=0.5（autoMode=true, Apple Metal-3 硬件 WebGPU）用真实 browser click + browser wait --selector 连续点完呼噜睡->去猫窝(7.40s)->喂食(7.54s)->喝水(1.81s)->磨爪(6.28s)->看电视(4.47s) 全部一次到位且 0 GPU 报错。
+- **禁止反模式**：严禁在 Web 3D 主循环中仅靠 requestAnimationFrame + Math.min(0.05, rawDt) 丢弃墙钟差值而不设子步追赶与非前台合成看门狗；严禁在用户显式导航行走尚未到达目标前允许自治 idle 计时器触发随机打断。

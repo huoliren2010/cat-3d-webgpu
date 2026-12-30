@@ -767,6 +767,7 @@ export class CatSimV3 {
     this._pendingWasTreat = false;
     this.laser.active = false;
     this.userGoalLock = true;
+    this.autoIdleSec = 0.0; // Always reset autonomous idle timer on explicit walkTo (even if already in 'walk'!)
     this.eatingTreat = false;
     this.treatEatEndTimer = 0.0;
     this._stuckTimer = 0.0;
@@ -1246,11 +1247,25 @@ export class CatSimV3 {
     }
 
     // Gentle autonomous cozy living-room loop when untouched (sleep/watch_tv hold longer!)
-    if (this.petting < 0.05 && this.tool !== 'laser') {
+    // Never advance or fire autonomous interruptions while an explicit user navigation walk/docking is in flight!
+    const navInFlight = !!(this.userGoalLock && (this.targetPos || this._dockTarget));
+    if (navInFlight) {
+      this.autoIdleSec = 0.0;
+    } else if (this.petting < 0.05 && this.tool !== 'laser') {
       this.autoIdleSec += cdt;
-      const idleLimit = this.action === 'sleep' ? 36.0 : (this.action === 'watch_tv' ? 45.0 : (this.action === 'eat' ? 7.5 : (this.action === 'drink' ? 5.8 : (this.action === 'scratch' ? 5.2 : 12.0))));
+      const propHold = this.userGoalLock ? 20.0 : 0.0;
+      const idleLimit = this.action === 'sleep'
+        ? 36.0
+        : (this.action === 'watch_tv'
+          ? 45.0
+          : (this.action === 'eat'
+            ? Math.max(7.5, propHold)
+            : (this.action === 'drink'
+              ? Math.max(5.8, propHold)
+              : (this.action === 'scratch' ? Math.max(5.2, propHold) : 12.0))));
       if (this.autoMode && this.autoIdleSec > idleLimit) {
         this.autoIdleSec = 0.0;
+        this.userGoalLock = false;
         if (this.action === 'eat' || this.action === 'drink' || this.action === 'scratch') {
           this.setAction('sit');
         } else {

@@ -118,11 +118,23 @@ async function boot() {
     fetchText('src/shaders/post_v3.wgsl?v=11'),
   ]);
 
+  // Parse optional hardware WebGPU low-load resolution & shell parameters (?res=0.5 / ?scale=0.5 / ?low=1 / ?shells=24)
+  // Reduces internal GPU pixel fill without altering CSS viewport layout, DOM button clicks, or 1.0x simulation speed!
+  const bootParams = new URLSearchParams(window.location.search);
+  const lowLoadParam = bootParams.get('low') === '1' || bootParams.get('low') === 'true';
+  const rawScaleParam = parseFloat(bootParams.get('res') || bootParams.get('scale') || bootParams.get('dpr') || '');
+  const rawShellsParam = parseInt(bootParams.get('shells') || '', 10);
+  const renderOpts = {
+    lowLoad: lowLoadParam,
+    renderScale: Number.isFinite(rawScaleParam) ? rawScaleParam : (lowLoadParam ? 0.5 : 1.0),
+    shells: Number.isFinite(rawShellsParam) ? rawShellsParam : undefined,
+  };
+
   const renderer = new CatRendererV3(
     canvas, device, ctx, format, catGlb, roomGlb, yarnGlb,
     { furStep, shadow, cat, whisker, eyelid, room, particles, post },
     { roomProbes, catAlbedoBmp, catMrBmp, envDayBmp, envNightBmp },
-    cloudPropsGlb, treatGlb
+    cloudPropsGlb, treatGlb, renderOpts
   );
   const sim = new CatSimV3(catGlb, roomProbes, cloudMeta);
   const cloud = new CloudCatState();
@@ -762,6 +774,14 @@ async function boot() {
     const isStopping = !!(sim.gaitIK && sim.gaitIK.ikWeight > 0.5 && sim.gaitIK.phaseName === 'stopping');
     const inCatBed = Math.hypot(sim.pos[0] - sim.catBed[0], sim.pos[2] - sim.catBed[2]) < 0.22;
     const activeGoal = sim.navGoal;
+    const navArrived = !sim.targetPos && !sim._dockTarget && !isStopping;
+    // Stamp live state onto document.body so automated real-UI verifiers (e.g. Orca browser wait --selector)
+    // can await exact arrival deterministically via CSS selector without JS polling loops!
+    if (document.body) {
+      document.body.dataset.simAction = sim.action;
+      document.body.dataset.navGoal = activeGoal || '';
+      document.body.dataset.navArrived = navArrived ? '1' : '0';
+    }
     document.querySelectorAll('[data-action]').forEach((el) => {
       const act = el.dataset.action;
       let isOn = !isStopping && act === sim.action;
@@ -881,7 +901,8 @@ async function boot() {
     },
     ruffleAll(u = 0.5, v = 0.5, r = 0.45) { renderer.applyFurBrush(u, v, -1, 0, 2, r, 1.0, -1.0); },
     setGlobalRuffle(val, instant = true) { renderer.setGlobalRuffle(val, instant); },
-    setShellCount(n) { renderer.shellCount = Math.max(8, Math.min(64, n | 0)); },
+    setShellCount(n) { renderer.setRenderScale(renderer.renderScale, Math.max(8, Math.min(64, n | 0))); },
+    setRenderScale(scale = 1.0, shells = undefined) { renderer.setRenderScale(scale, shells); },
     combAll() { renderer.setGlobalRuffle(0.0, true); renderer.applyFurBrush(0.5, 0.5, -1, 0, 1, 0.65, 1.0, 1.0); },
     resetFur() { renderer.resetFur(); },
     walkTo(x, z, finish = 'sit', yaw = null) { sim.walkTo(x, z, finish, yaw); },
@@ -933,6 +954,10 @@ async function boot() {
         touchStrength: +sim.touch.strength.toFixed(3),
         globalRuffle: +renderer.globalRuffle.toFixed(3),
         targetPos: sim.targetPos ? sim.targetPos.map((v) => +v.toFixed(3)) : null,
+        navGoal: sim.navGoal || null,
+        navArrived: !sim.targetPos && !sim._dockTarget && !(sim.gaitIK && sim.gaitIK.ikWeight > 0.5 && sim.gaitIK.phaseName === 'stopping'),
+        renderScale: +renderer.renderScale.toFixed(3),
+        canvasSize: [renderer.width, renderer.height],
         bones: sim.bones.length,
         roomParts: roomGlb.parts.length,
         cloudParts: cloudPropsGlb ? cloudPropsGlb.parts.length : 0,
@@ -957,10 +982,24 @@ async function boot() {
     },
   };
 
+  // Real-time 1.0x wall-clock simulation & render driver:
+  // - Uses VSync requestAnimationFrame (60-120 Hz) whenever the browser tab is foreground-composited.
+  // - Automatically falls back to a 33 ms (~30 Hz) heartbeat ONLY when an occluded/backgrounded browser pane
+  //   (such as Orca's background embedded browser) throttles requestAnimationFrame to 1 Hz!
+  // - Sub-steps elapsed wall-clock time in <= 1/60s slices (up to 0.50s catch-up cap) so simulation speed is
+  //   strictly 1.000x real-time regardless of frame rate (eliminates the 20x slow-motion clamp at 1 Hz rAF!).
   let prev = performance.now();
-  function tick(now) {
-    const dt = Math.min(0.05, (now - prev) / 1000);
+  let lastFrameWallMs = prev;
+  let lastSyncedKey = '';
+  const FIXED_MAX_STEP = 1 / 60;
+  const MAX_WALL_CATCHUP = 0.50;
+
+  function stepAndRenderFrame(now) {
+    const rawWallDt = Math.max(0.0, (now - prev) / 1000);
     prev = now;
+    lastFrameWallMs = now;
+    const dt = Math.min(MAX_WALL_CATCHUP, rawWallDt);
+
     cam.yaw += angleWrap(cam.tgtYaw - cam.yaw) * Math.min(1, dt * 8);
     cam.pitch += (cam.tgtPitch - cam.pitch) * Math.min(1, dt * 8);
     cam.dist += (cam.tgtDist - cam.dist) * Math.min(1, dt * 8);
@@ -970,17 +1009,44 @@ async function boot() {
     camOffY += (wantOffY - camOffY) * camSmooth;
     camOffZ += (wantOffZ - camOffZ) * camSmooth;
     const { pos, tgt } = getCamPos();
-    if (!simPaused) {
-      sim.step(dt, audio, pos, renderer.nightMix);
-      cloud.tick(dt, sim.action, sim.tvChannel, handlePomodoroDone, sim.eatingTreat);
+
+    if (!simPaused && dt > 1e-5) {
+      const subSteps = Math.max(1, Math.ceil(dt / FIXED_MAX_STEP));
+      const subDt = dt / subSteps;
+      for (let s = 0; s < subSteps; s++) {
+        sim.step(subDt, audio, pos, renderer.nightMix);
+        cloud.tick(subDt, sim.action, sim.tvChannel, handlePomodoroDone, sim.eatingTreat);
+      }
       sim.kibbleLevel = cloud.data.kibbleLevel;
       sim.waterLevel = cloud.data.waterLevel;
     }
-    renderer.render(sim, pos, tgt, dt);
-    if (renderer.frameIdx % 16 === 0) syncUI();
-    requestAnimationFrame(tick);
+
+    renderer.render(sim, pos, tgt, Math.min(0.05, dt || FIXED_MAX_STEP));
+
+    const isStop = !!(sim.gaitIK && sim.gaitIK.ikWeight > 0.5 && sim.gaitIK.phaseName === 'stopping');
+    const arrivedNow = !sim.targetPos && !sim._dockTarget && !isStop;
+    const stateKey = `${sim.action}|${sim.navGoal || ''}|${arrivedNow ? 1 : 0}|${isStop ? 1 : 0}`;
+    if (stateKey !== lastSyncedKey || renderer.frameIdx % 12 === 0) {
+      lastSyncedKey = stateKey;
+      syncUI();
+    }
   }
-  requestAnimationFrame(tick);
+
+  function onRaf(now) {
+    stepAndRenderFrame(now);
+    requestAnimationFrame(onRaf);
+  }
+  requestAnimationFrame(onRaf);
+  syncUI();
+
+  // Occluded/backgrounded pane watchdog: zero effect during normal 60/120 Hz rAF (< 46 ms gap),
+  // seamlessly maintains ~30 FPS hardware WebGPU + exact 1.0x simulation speed when rAF is throttled!
+  setInterval(() => {
+    const now = performance.now();
+    if (now - lastFrameWallMs >= 46.0) {
+      stepAndRenderFrame(now);
+    }
+  }, 33);
   document.getElementById('loadingOverlay').style.display = 'none';
 }
 
