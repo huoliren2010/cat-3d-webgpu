@@ -348,22 +348,36 @@ export class CatSimV3 {
     const rb = this.rugBounds;
     const onRug = x >= rb.minX && x <= rb.maxX && z >= rb.minZ && z <= rb.maxZ;
     const baseFloor = onRug ? this.rugTopY : 0.0;
-    // Continuous radial elevation profile of CatBed (inner cushion r<=0.155m @ 0.064m,
-    // knitted bolster crown r~0.235m @ 0.138m, outer slope r->0.34m back to rug 0.012m)
-    // so every paw steps cleanly OVER the knitted bolster rim during bed entry & exit!
-    const distBed = Math.hypot(x - this.catBed[0], z - this.catBed[2]);
-    if (distBed <= 0.155) {
-      return this.catBed[1];
-    }
-    if (distBed <= 0.235) {
-      const u = (distBed - 0.155) / 0.080;
-      const s = 0.5 - 0.5 * Math.cos(Math.PI * u);
-      return this.catBed[1] + (0.138 - this.catBed[1]) * s;
-    }
+    // Continuous 3D radial & azimuthal elevation profile of CatBed (room_v3.glb CatBed_Pad + CatBed_Bolster):
+    // - CatBed_Pad inner cushion (r <= 0.165m): top mesh is 0.064m at center -> 0.061m at r=0.15m -> 0.054m at r=0.185m;
+    //   use 0.061m when curled asleep (flush plush contact right ON the beige inner pad, zero deep clip & zero float!)
+    //   and 0.063m when standing on the inner cushion;
+    // - CatBed_Bolster rim (r ~ 0.245m): scalloped front entrance notch around az ~ 45 deg dips to 0.093m,
+    //   rising smoothly to 0.144m around the surrounding knitted bolster wall!
+    const dxBed = x - this.catBed[0];
+    const dzBed = z - this.catBed[2];
+    const distBed = Math.hypot(dxBed, dzBed);
     if (distBed < 0.340) {
-      const u = (distBed - 0.235) / 0.105;
+      const sleepSink = (this.gaitIK && this.gaitIK.sleepProgress > 0.01) ? (0.0025 * this.gaitIK.sleepProgress) : 0.0;
+      const innerPadY = 0.0635 - sleepSink;
+      if (distBed <= 0.162) {
+        // Gentle concave bowl profile matching CatBed_Pad (0.064m center -> 0.060m outer pad edge)
+        const bowlT = distBed / 0.162;
+        return innerPadY - 0.0025 * bowlT * bowlT;
+      }
+      // Azimuthal scalloped entrance notch centered at +45 deg (facing room center [0, 0.08])
+      const az = Math.atan2(dxBed, dzBed);
+      const notchDiff = angleWrap(az - (45.0 * Math.PI / 180.0));
+      const notchW = Math.exp(-(notchDiff * notchDiff) / (2.0 * 0.42 * 0.42));
+      const crownY = 0.144 - (0.144 - 0.093) * notchW;
+      if (distBed <= 0.242) {
+        const u = (distBed - 0.162) / 0.080;
+        const s = 0.5 - 0.5 * Math.cos(Math.PI * u);
+        return (innerPadY - 0.0025) + (crownY - (innerPadY - 0.0025)) * s;
+      }
+      const u = (distBed - 0.242) / 0.098;
       const s = 0.5 - 0.5 * Math.cos(Math.PI * u);
-      return 0.138 + (baseFloor - 0.138) * s;
+      return crownY + (baseFloor - crownY) * s;
     }
     return baseFloor;
   }
@@ -768,7 +782,9 @@ export class CatSimV3 {
   }
 
   napInBed() {
-    this.walkTo(this.catBed[0], this.catBed[2], 'sleep', 0.55, 'bed');
+    // Walk all the way onto the center of the inner cushion and curl down naturally along entry heading
+    // (no artificial 166-deg post-sleep turntable spin!)
+    this.walkTo(this.catBed[0], this.catBed[2], 'sleep', null, 'bed');
   }
 
   feedCat(audio = null) {
@@ -1118,7 +1134,7 @@ export class CatSimV3 {
           this._pendingFinishYaw = Number.isFinite(nextYaw) ? nextYaw : null;
           this._pendingWasTreat = !!(wasTreat && nextAct === 'eat');
           // Enter stopping foot-plant settling ('停步落足衔接') for stand/sit arrivals;
-          // for prop interactions dock cleanly onto exact calibrated contact coordinates!
+          // for prop interactions (including CatBed 2-stage crouch-then-curl sleep!) dock cleanly onto exact coordinates!
           if (this.gaitIK && this.gaitIK.enabled && (nextAct === 'idle' || nextAct === 'sit')) {
             this.postArriveYaw = this._pendingFinishYaw;
             this.userGoalLock = false;
@@ -1271,9 +1287,11 @@ export class CatSimV3 {
       let yawLim = 0.68, pitchLim = 0.30, rollLim = 0.21;
       let lookAtPos = null;
       if (this.action === 'sleep') {
-        yawLim = 0.12; pitchLim = 0.08; rollLim = 0.08;
-        tgtYaw = 0.10 * Math.sin(this.time * 0.45);
-        tgtPitch = 0.06 * Math.sin(this.time * 0.35 + 0.5);
+        // Head & cheek are resting peacefully on the cushion/rug — disable additive head lift!
+        yawLim = 0.02; pitchLim = 0.02; rollLim = 0.02;
+        tgtYaw = 0.0;
+        tgtPitch = 0.0;
+        tgtRoll = 0.0;
       } else if (this.action === 'groom') {
         // Gentle head freedom during pause phase between cheek wipes!
         const gPh = (this.clipTime / 3.2) % 1.0;
@@ -1443,9 +1461,8 @@ export class CatSimV3 {
       }
     }
 
-    // 3b. World-space foot-anchored 4-beat gait, stopping settle, and sagittal seated hind-leg IK
-    //     (active for stand/walk/stop/sit AND rear-limb sagittal sit sharing on groom/knead/watch_tv!)
-    if (this.gaitIK && (this.gaitIK.ikWeight > 0.001 || this.gaitIK.rearSitOnlyWeight > 0.001)) {
+    // 3b. World-space foot-anchored 4-beat gait, stopping settle, sagittal seated hind-leg & 2-stage curled sleep IK
+    if (this.gaitIK && (this.gaitIK.ikWeight > 0.001 || this.gaitIK.rearSitOnlyWeight > 0.001 || this.gaitIK.sleepProgress > 0.001)) {
       this.gaitIK.applyToRig(this, this.curT, this.curQ);
     }
 
@@ -1453,8 +1470,6 @@ export class CatSimV3 {
     //     - stretch (+7.8 mm) & belly (+15.5 mm): lift lowest fur vertices flush onto wool rug (0 penetration)
     //     - scratch on CatScratcher: incline forequarters +9.6 deg about rear-paw pivot (z=-0.134m) so both
     //       extended front paws rest & rake directly ON TOP OF the 5.6 cm corrugated cardboard wave surface!
-    //     - sleep: curl torso/neck/head & tail inward into a cozy crescent cat-ball (radius <= 0.205m) so the
-    //       sleeping cat nestles 100% inside the knitted cat bed with zero bolster-wall penetration!
     const rootIdx = this.boneIdx.Root;
     if (rootIdx !== undefined) {
       const liftY = 0.0078 * (this._stretchLiftW || 0.0) + 0.0155 * (this._bellyLiftW || 0.0);
@@ -1462,7 +1477,7 @@ export class CatSimV3 {
         this.curT[rootIdx][1] += liftY;
       }
       const scrW = this._scratchRampW || 0.0;
-      const terPitch = this._terrainPitchRad || 0.0;
+      const terPitch = (this._terrainPitchRad || 0.0) * (1.0 - (this.gaitIK ? this.gaitIK.sleepProgress : 0.0));
       if (scrW > 1e-4 || Math.abs(terPitch) > 1e-4) {
         // Pitch forequarters up (-9.6 deg around +X on scratcher, plus smooth terrain climb pitch over CatBed rim)
         const pitchRad = (-9.6 * Math.PI / 180.0) * scrW + terPitch * (1.0 - scrW);
@@ -1473,12 +1488,6 @@ export class CatSimV3 {
           this.curT[rootIdx][1] += (-pivotZ * Math.sin(-pitchRad));
           this.curT[rootIdx][2] += pivotZ * (1.0 - Math.cos(pitchRad));
         }
-      }
-      const slpW = this._sleepCurlW || 0.0;
-      if (slpW > 1e-4) {
-        // Shift curled center slightly back (-3.2 cm) so head & rump balance symmetrically inside CatBed cushion!
-        this.curT[rootIdx][2] -= 0.032 * slpW;
-        this.curT[rootIdx][0] -= 0.018 * slpW;
       }
     }
 
@@ -1496,32 +1505,6 @@ export class CatSimV3 {
       bowLocalX('Chest',  7.0);
       bowLocalX('Neck1',  9.0);
       bowLocalX('Neck2',  9.0);
-    }
-
-    // Apply cozy inward crescent curl during sleep (curls forebody & head toward tucked paws + tucks tail tip)
-    const sleepCurl = this._sleepCurlW || 0.0;
-    if (sleepCurl > 1e-4) {
-      const curlLocal = (bName, rxD, ryD, rzD) => {
-        const bi = this.boneIdx[bName];
-        if (bi === undefined) return;
-        const d2r = (Math.PI / 180.0) * sleepCurl;
-        const dq = qMul(
-          qFromAxisAngle(0, 1, 0, ryD * d2r),
-          qMul(qFromAxisAngle(1, 0, 0, rxD * d2r), qFromAxisAngle(0, 0, 1, rzD * d2r))
-        );
-        this.curQ[bi] = qNorm(qMul(this.curQ[bi], dq));
-      };
-      // In side-lying sleep, local +Z bends the spine ventrally inward into a snug round donut curl!
-      curlLocal('Spine1', 6.0, 0.0, -10.0);
-      curlLocal('Spine2', 8.0, 0.0, -14.0);
-      curlLocal('Spine3', 10.0, 0.0, -16.0);
-      curlLocal('Chest',  10.0, 0.0, -16.0);
-      curlLocal('Neck1',  12.0, 0.0, -18.0);
-      curlLocal('Neck2',  12.0, 0.0, -18.0);
-      curlLocal('Head',   8.0,  0.0, -12.0);
-      curlLocal('Tail_2', 10.0, 0.0, 10.0);
-      curlLocal('Tail_3', 14.0, 0.0, 14.0);
-      curlLocal('Tail_4', 14.0, 0.0, 12.0);
     }
 
     // 4. Universal axis-agnostic biological head-turning & ear swivel using exact parent-world conjugation!

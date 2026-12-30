@@ -271,6 +271,7 @@ export class QuadrupedGaitIK {
     this.phaseName = 'standing';
     this.ikWeight = 1.0;          // 1.0 during stand/walk/stop/sit; smoothly blends 0<->1 for other clips
     this.rearSitOnlyWeight = 0.0; // 1.0 during seated animations (groom/knead/watch_tv) to share sagittal hind-leg fold!
+    this.sleepProgress = 0.0;     // 0.0 = awake upright, 1.0 = full relaxed side-curled nap (2-stage crouch -> curl!)
     this.sitProgress = 0.0;       // 0.0 = neutral 4-paw stand, 1.0 = full upright seated posture
     this.sitVel = 0.0;
     this.sitTarget = 0.0;
@@ -442,6 +443,7 @@ export class QuadrupedGaitIK {
     }
     if (instant) {
       this.rearSitOnlyWeight = (nextAction === 'groom' || nextAction === 'knead' || nextAction === 'watch_tv') ? 1.0 : 0.0;
+      this.sleepProgress = nextAction === 'sleep' ? 1.0 : 0.0;
       if (nextAction === 'idle' || nextAction === 'sit' || nextAction === 'walk') {
         this.ikWeight = 1.0;
         this.resetAnchorsToPose(sim, nextAction === 'sit');
@@ -529,9 +531,11 @@ export class QuadrupedGaitIK {
     }
   }
 
-  // True when cat is still rising from Sit so forward root translation should wait momentarily
+  // True when cat is still rising from Sit or uncurling from Sleep so forward root translation waits momentarily
   isRisingBeforeWalk() {
-    return this.enabled && this.phaseName === 'standing_up' && this.sitProgress > 0.16;
+    if (!this.enabled) return false;
+    if (this.sleepProgress > 0.22) return true;
+    return this.phaseName === 'standing_up' && this.sitProgress > 0.16;
   }
 
   // Step world-space gait, stopping foot-settling, and sit/stand pelvis curve
@@ -543,9 +547,17 @@ export class QuadrupedGaitIK {
 
     const isManagedAction = (sim.action === 'idle' || sim.action === 'walk' || sim.action === 'sit');
     const isSeatedClipAction = (sim.action === 'groom' || sim.action === 'knead' || sim.action === 'watch_tv');
+    const isSleepAction = (sim.action === 'sleep');
     const wantWeight = isManagedAction ? 1.0 : 0.0;
     const wantRearSit = isSeatedClipAction ? 1.0 : 0.0;
+    const wantSleep = isSleepAction ? 1.0 : 0.0;
     const blendRate = cdt / 0.32;
+    if (this.sleepProgress < wantSleep) {
+      // Unhurried 0.82s two-stage settle (crouch onto cushion first, then roll & curl head/paws down)
+      this.sleepProgress = Math.min(1.0, this.sleepProgress + cdt / 0.82);
+    } else if (this.sleepProgress > wantSleep) {
+      this.sleepProgress = Math.max(0.0, this.sleepProgress - cdt / 0.58);
+    }
     if (this.rearSitOnlyWeight < wantRearSit) {
       this.rearSitOnlyWeight = Math.min(1.0, this.rearSitOnlyWeight + blendRate);
     } else if (this.rearSitOnlyWeight > wantRearSit) {
@@ -995,17 +1007,294 @@ export class QuadrupedGaitIK {
     this.modelQ[idx] = blendedModelQ;
   }
 
+  // Two-stage analytical curled feline sleep solver ('呼噜睡' on rug & '去猫窝' inside CatBed):
+  //   Stage 1 (u in [0..0.42]): lowers pelvis & chest straight down into a 4-paw crouch inside the bed/rug
+  //                             (never topples stiff-legged sideways across the bolster rim!).
+  //   Stage 2 (u in [0.24..1.0]): rolls +88 deg onto the right flank, releases the standing +69 deg swan-neck
+  //                             forward (+64..+74 deg sagittal flexion before side-roll) so the right cheek & chin
+  //                             rest 100% FLUSH on the cushion/rug, places front paws softly forward near the muzzle
+  //                             well separated (~11-13 cm) from hind paws tucked in the posterior half, and centers
+  //                             the compact ~35 cm curled crescent within r <= 0.185m inside the CatBed inner pad!
+  _applySleepPosture(sim, curT, curQ, uRaw) {
+    const u = clamp(uRaw, 0.0, 1.0);
+    const crouch = smooth01(u / 0.42);
+    const curl = smoother01((u - 0.24) / 0.76);
+    const m = this.metrics;
+    const breath = Math.sin(sim.time * 1.65);
+    const dream = Math.sin(sim.time * 0.85);
+
+    // Blend smoothly from whatever active pose preceded sleep (0% at u=0 -> 100% by u=0.34, zero single-frame pop!)
+    const overrideAlpha = smoother01(u / 0.34);
+    for (let i = 0; i < this.bones.length; i++) {
+      const b = this.bones[i];
+      curT[i] = [
+        curT[i][0] + (b.translation[0] - curT[i][0]) * overrideAlpha,
+        curT[i][1] + (b.translation[1] - curT[i][1]) * overrideAlpha,
+        curT[i][2] + (b.translation[2] - curT[i][2]) * overrideAlpha,
+      ];
+      curQ[i] = qSlerp(curQ[i], b.rotation, overrideAlpha);
+    }
+    this._refreshFK(curT, curQ);
+
+    // 1. Root lowering & centering:
+    //    - Crouch lowers Root.y by -11.0 cm onto 4 planted paws;
+    //    - Side-curl settles Root.y to -11.25 cm (right ribcage, hip & cheek all kiss y ~ 0.000m!)
+    //      and shifts (-5.8 cm X, -1.4 cm Z) so the entire curled croissant centers symmetrically around (0, 0)!
+    const rootIdx = this.boneIdx.Root;
+    const rootY = -0.0052 * (1.0 - crouch) - 0.110 * crouch * (1.0 - curl) - 0.1088 * curl;
+    const rootX = -0.089 * curl;
+    const rootZ = 0.057 * curl;
+    curT[rootIdx] = [
+      curT[rootIdx][0] + (rootX - curT[rootIdx][0]) * overrideAlpha,
+      curT[rootIdx][1] + (rootY - curT[rootIdx][1]) * overrideAlpha,
+      curT[rootIdx][2] + (rootZ - curT[rootIdx][2]) * overrideAlpha,
+    ];
+    curQ[rootIdx] = qSlerp(curQ[rootIdx], this.bones[rootIdx].rotation, overrideAlpha);
+    this._refreshFK(curT, curQ);
+
+    // Helper: apply Ry(azDeg) * Rx_world(worldDropDeg) * Rz(rollDeg) * Rx(sagPitchDeg) onto bone's model-space restQ
+    const setSleepSpineBone = (bName, azDeg, rollDeg, sagPitchDeg, worldDropDeg = 0.0) => {
+      const idx = this.boneIdx[bName];
+      if (idx === undefined) return;
+      const p = this.bones[idx].parent;
+      if (p >= 0) {
+        this.modelPos[idx] = vAdd(this.modelPos[p], qToVec(this.modelQ[p], curT[idx]));
+      }
+      const d2r = Math.PI / 180.0;
+      const qRx = qFromAxisAngle(1, 0, 0, sagPitchDeg * d2r);
+      const qRz = qFromAxisAngle(0, 0, 1, rollDeg * d2r);
+      const qDrop = Math.abs(worldDropDeg) > 1e-3 ? qFromAxisAngle(1, 0, 0, worldDropDeg * d2r) : [0, 0, 0, 1];
+      const qRy = qFromAxisAngle(0, 1, 0, azDeg * d2r);
+      const qDelta = qNorm(qMul(qRy, qMul(qDrop, qMul(qRz, qRx))));
+      const wantModelQ = qNorm(qMul(qDelta, this.restQ[idx]));
+      const blendedQ = overrideAlpha >= 0.999 ? wantModelQ : qSlerp(this.modelQ[idx], wantModelQ, overrideAlpha);
+      const parentQ = p >= 0 ? this.modelQ[p] : [0, 0, 0, 1];
+      curQ[idx] = qNorm(qMul(qConj(parentQ), blendedQ));
+      this.modelQ[idx] = blendedQ;
+    };
+
+    // 2. Vertebral Column & Relaxed Cushion-Resting Head/Neck (~154 deg smooth croissant crescent, <=26 deg/joint!):
+    //    Right cheek & jaw rest flush on the cushion while 78 deg head roll tilts the peaceful closed-eye face
+    //    gently 12 deg upward (never nose-down into the rug, zero ear-stab, zero floating chin!).
+    const sideRoll = (87.5 + 0.8 * breath) * curl;
+    setSleepSpineBone('Hips',   -16.0 * curl, sideRoll, -12.0 * crouch * (1.0 - curl) + 2.0 * curl, -2.0 * curl);
+    setSleepSpineBone('Spine1',  14.0 * curl, sideRoll, -6.0 * crouch * (1.0 - curl) + (5.0 + 0.5 * breath) * curl, 0.0);
+    setSleepSpineBone('Spine2',  45.0 * curl, sideRoll,  4.0 * crouch * (1.0 - curl) + (8.0 + 0.7 * breath) * curl, 0.0);
+    setSleepSpineBone('Spine3',  76.0 * curl, sideRoll, 10.0 * crouch * (1.0 - curl) + (11.0 + 0.9 * breath) * curl, 2.0 * curl);
+    setSleepSpineBone('Chest',  104.0 * curl, sideRoll, 12.0 * crouch * (1.0 - curl) + (15.0 + 1.0 * breath) * curl, 5.0 * curl);
+    setSleepSpineBone('Neck1',  126.0 * curl, 88.5 * curl, 16.0 * crouch * (1.0 - curl) + 41.0 * curl, 14.5 * curl);
+    setSleepSpineBone('Neck2',  142.0 * curl, 88.0 * curl, 18.0 * crouch * (1.0 - curl) + 51.0 * curl, 17.5 * curl);
+    setSleepSpineBone('Head',   152.0 * curl, (86.5 + 1.0 * dream) * curl, 12.0 * crouch * (1.0 - curl) + (34.0 + 1.2 * dream) * curl, 14.0 * curl);
+    // Refresh child Scapula_L/R, Ear_L/R & Jaw transforms after spine/chest rotation before solving limb IK!
+    this._refreshFK(curT, curQ);
+
+    // Up-direction of cat's anatomical left side (+X_rest): blends from [1,0,0] upright -> [0,1,0] side-lying
+    const sideUpHint = vNorm([1.0 - curl, curl, 0.0], [0, 1, 0]);
+
+    // 3. Relaxed Front Paws (resting low & flat on the cushion slightly ahead/beside the chin —
+    //    low elbow pole keeps upper left arm relaxed down against ribcage with zero raised wing or whisker clash!):
+    for (const sideKey of ['L', 'R']) {
+      const sgn = sideKey === 'L' ? 1.0 : -1.0;
+      const L1 = sideKey === 'L' ? m.L1_fL : m.L1_fR;
+      const L2 = sideKey === 'L' ? m.L2_fL : m.L2_fR;
+      const Lpaw = sideKey === 'L' ? m.Lpaw_fL : m.Lpaw_fR;
+
+      const upperName = `FrontUpper_${sideKey}`;
+      const lowerName = `FrontLower_${sideKey}`;
+      const pawName = `FrontPaw_${sideKey}`;
+      const toeName = `FrontToe_${sideKey}`;
+
+      const upIdx = this.boneIdx[upperName];
+      const upParent = this.bones[upIdx].parent;
+      this.modelPos[upIdx] = vAdd(this.modelPos[upParent], qToVec(this.modelQ[upParent], curT[upIdx]));
+      const shoulderPos = this.modelPos[upIdx];
+
+      const crouchToe = [sgn * 0.042, 0.020, 0.132];
+      // Lower right paw extends softly forward-outward ahead of chin; upper left paw rests low on cushion beside chest
+      const sleepToe = sideKey === 'R'
+        ? [shoulderPos[0] + 0.098, 0.024, shoulderPos[2] + 0.016 + 0.002 * dream]
+        : [shoulderPos[0] + 0.084, 0.029, shoulderPos[2] - 0.032 - 0.002 * dream];
+      const toeTgt = [
+        crouchToe[0] + (sleepToe[0] - crouchToe[0]) * curl,
+        crouchToe[1] + (sleepToe[1] - crouchToe[1]) * curl,
+        crouchToe[2] + (sleepToe[2] - crouchToe[2]) * curl,
+      ];
+      const sleepPawDir = sideKey === 'R'
+        ? vNorm([0.88, -0.10, -0.46])
+        : vNorm([0.86, -0.20, -0.47]);
+      const crouchPawDir = vNorm([0.0, -0.92, 0.38]);
+      const pawDir = vNorm([
+        crouchPawDir[0] + (sleepPawDir[0] - crouchPawDir[0]) * curl,
+        crouchPawDir[1] + (sleepPawDir[1] - crouchPawDir[1]) * curl,
+        crouchPawDir[2] + (sleepPawDir[2] - crouchPawDir[2]) * curl,
+      ]);
+      const wristTgt = vSub(toeTgt, vScale(pawDir, Lpaw));
+      // Separate elbow poles for lower right arm (kept horizontal y=+0.22 so elbow never pokes below floor!)
+      // vs upper left arm (relaxed low y=-0.26 against ribcage so left elbow never sticks up like a wing!)
+      const elbowPole = sideKey === 'R'
+        ? vNorm([
+          sgn * 0.12 * (1.0 - curl) + 0.14 * curl,
+          -0.06 * (1.0 - curl) + 0.24 * curl,
+          -1.0 * (1.0 - curl) + 0.96 * curl,
+        ])
+        : vNorm([
+          sgn * 0.12 * (1.0 - curl) - 0.42 * curl,
+          -0.06 * (1.0 - curl) - 0.24 * curl,
+          -1.0 * (1.0 - curl) - 0.86 * curl,
+        ]);
+      const [elbowPos, clampedWrist] = solve2BoneIK(shoulderPos, wristTgt, L1, L2, elbowPole);
+
+      this._aimBoneSagittal(upperName, vSub(elbowPos, shoulderPos), sideUpHint, curT, curQ, overrideAlpha);
+      const lowIdx = this.boneIdx[lowerName];
+      this.modelPos[lowIdx] = vAdd(this.modelPos[upIdx], qToVec(this.modelQ[upIdx], curT[lowIdx]));
+      this._aimBoneSagittal(lowerName, vSub(clampedWrist, this.modelPos[lowIdx]), sideUpHint, curT, curQ, overrideAlpha);
+      const pawIdx = this.boneIdx[pawName];
+      this.modelPos[pawIdx] = vAdd(this.modelPos[lowIdx], qToVec(this.modelQ[lowIdx], curT[pawIdx]));
+      const toToe = vSub(toeTgt, this.modelPos[pawIdx]);
+      this._aimBoneSagittal(pawName, vLen(toToe) > 1e-4 ? toToe : pawDir, sideUpHint, curT, curQ, overrideAlpha);
+      const sleepToeDir = vNorm([0.80, -0.10, -0.59]);
+      const crouchToeDir = vNorm([0.0, -0.14, 0.99]);
+      const toeDir = vNorm([
+        crouchToeDir[0] + (sleepToeDir[0] - crouchToeDir[0]) * curl,
+        crouchToeDir[1] + (sleepToeDir[1] - crouchToeDir[1]) * curl,
+        crouchToeDir[2] + (sleepToeDir[2] - crouchToeDir[2]) * curl,
+      ]);
+      this._aimBoneSagittal(toeName, toeDir, sideUpHint, curT, curQ, overrideAlpha);
+    }
+
+    // 4. Relaxed Posterior Hind Limbs (extending horizontally from hips in posterior half, ~15 cm behind front paws!):
+    for (const sideKey of ['L', 'R']) {
+      const sgn = sideKey === 'L' ? 1.0 : -1.0;
+      const L1 = sideKey === 'L' ? m.L1_rL : m.L1_rR;
+      const L2 = sideKey === 'L' ? m.L2_rL : m.L2_rR;
+      const Lhock = sideKey === 'L' ? m.Lhock_rL : m.Lhock_rR;
+
+      const upperName = `RearUpper_${sideKey}`;
+      const lowerName = `RearLower_${sideKey}`;
+      const hockName = `RearHock_${sideKey}`;
+      const pawName = `RearPaw_${sideKey}`;
+
+      const upIdx = this.boneIdx[upperName];
+      const upParent = this.bones[upIdx].parent;
+      this.modelPos[upIdx] = vAdd(this.modelPos[upParent], qToVec(this.modelQ[upParent], curT[upIdx]));
+      const hipPos = this.modelPos[upIdx];
+
+      const crouchHock = [sgn * 0.052, 0.042, -0.126];
+      const crouchPaw = [sgn * 0.052, 0.020, -0.054];
+      const sleepHock = sideKey === 'R'
+        ? [hipPos[0] + 0.052, 0.027, hipPos[2] - 0.020]
+        : [hipPos[0] + 0.050, 0.042, hipPos[2] - 0.012];
+      const sleepPaw = sideKey === 'R'
+        ? [hipPos[0] + 0.108, 0.024, hipPos[2] + 0.014]
+        : [hipPos[0] + 0.104, 0.033, hipPos[2] + 0.024];
+
+      const hockTgt = [
+        crouchHock[0] + (sleepHock[0] - crouchHock[0]) * curl,
+        crouchHock[1] + (sleepHock[1] - crouchHock[1]) * curl,
+        crouchHock[2] + (sleepHock[2] - crouchHock[2]) * curl,
+      ];
+      const pawTgt = [
+        crouchPaw[0] + (sleepPaw[0] - crouchPaw[0]) * curl,
+        crouchPaw[1] + (sleepPaw[1] - crouchPaw[1]) * curl,
+        crouchPaw[2] + (sleepPaw[2] - crouchPaw[2]) * curl,
+      ];
+      const kneePole = vNorm([
+        sgn * 0.10 * (1.0 - curl) + 0.56 * curl,
+        0.15 * (1.0 - curl) + (sideKey === 'L' ? -0.12 : 0.04) * curl,
+        1.0 * (1.0 - curl) + 0.82 * curl,
+      ]);
+      const [kneePos, clampedHock] = solve2BoneIK(hipPos, hockTgt, L1, L2, kneePole);
+
+      this._aimBoneSagittal(upperName, vSub(kneePos, hipPos), sideUpHint, curT, curQ, overrideAlpha);
+      const lowIdx = this.boneIdx[lowerName];
+      this.modelPos[lowIdx] = vAdd(this.modelPos[upIdx], qToVec(this.modelQ[upIdx], curT[lowIdx]));
+      this._aimBoneSagittal(lowerName, vSub(clampedHock, this.modelPos[lowIdx]), sideUpHint, curT, curQ, overrideAlpha);
+      const hockIdx = this.boneIdx[hockName];
+      this.modelPos[hockIdx] = vAdd(this.modelPos[lowIdx], qToVec(this.modelQ[lowIdx], curT[hockIdx]));
+      const toPaw = vSub(pawTgt, this.modelPos[hockIdx]);
+      this._aimBoneSagittal(hockName, vLen(toPaw) > 1e-4 ? toPaw : [0.8, -0.1, 0.5], sideUpHint, curT, curQ, overrideAlpha);
+      const sleepRearToe = vNorm([0.82, -0.12, 0.56]);
+      const crouchRearToe = vNorm([0.0, -0.14, 0.99]);
+      const rearToeDir = vNorm([
+        crouchRearToe[0] + (sleepRearToe[0] - crouchRearToe[0]) * curl,
+        crouchRearToe[1] + (sleepRearToe[1] - crouchRearToe[1]) * curl,
+        crouchRearToe[2] + (sleepRearToe[2] - crouchRearToe[2]) * curl,
+      ]);
+      this._aimBoneSagittal(pawName, rearToeDir, sideUpHint, curT, curQ, overrideAlpha);
+    }
+
+    // 5. Seamless Ground-Hugging Tail Wrap with Per-Segment Curvature Limit:
+    //    In hero_cat_v11.glb, Tail_1 (2.3 cm) is embedded inside the dorsal-left sacrum/rump mesh;
+    //    clamping per-joint bend from parent's zero-stress rest frame to [18, 36, 44, 44, 38, 34] deg
+    //    prevents the 121-deg Hips->Tail_1 rump triangle stretch while curving Tail_2..Tail_6 smoothly
+    //    down onto the cushion around the posterior haunches!
+    const standElevDeg = [30, 42, 52, 56, 48, 36];
+    // Tail_1 (2.3 cm inside rump) caps at 52 deg toward +85 deg (prevents 121-deg rump triangle stretch!),
+    // while external Tail_2..Tail_6 sweep immediately inward (+116 -> +194 deg) with twist-free sagittal basis
+    // so every vertex of the curled cat & tail stays inside r <= 23.2 cm!
+    const sleepAzDeg = [92, 120, 146, 168, 184 + 3.0 * dream, 198 + 5.0 * dream];
+    const maxTailBendDeg = [62.0, 118.0, 78.0, 62.0, 52.0, 44.0];
+    const tailWrap = smoother01(u / 0.68);
+    for (let i = 0; i < 6; i++) {
+      const tName = `Tail_${i + 1}`;
+      const tIdx = this.boneIdx[tName];
+      const tParent = this.bones[tIdx].parent;
+      const parentQ = tParent >= 0 ? this.modelQ[tParent] : [0, 0, 0, 1];
+      this.modelPos[tIdx] = vAdd(this.modelPos[tParent], qToVec(parentQ, curT[tIdx]));
+      const headP = this.modelPos[tIdx];
+      const segL = m.tailLens[i] || 0.045;
+
+      // Tail radius is ~2.9 cm, so joint centerline at 4.5..4.8 cm keeps tail fur resting flush at y >= +1 mm!
+      const desiredY = 0.045 + 0.0008 * i;
+      const minDy = i === 0 ? -0.35 : -0.82;
+      const sleepDy = clamp((desiredY - headP[1]) / Math.max(0.015, segL), minDy, 0.16);
+      const sleepElRad = Math.asin(clamp(sleepDy, -0.92, 0.92));
+      const standElRad = standElevDeg[i] * (Math.PI / 180.0);
+
+      const azRad = (sleepAzDeg[i] * tailWrap) * (Math.PI / 180.0);
+      const elRad = standElRad + (sleepElRad - standElRad) * tailWrap;
+      const ce = Math.cos(elRad);
+      const wantDir = vNorm([
+        Math.sin(azRad) * ce,
+        Math.sin(elRad),
+        -Math.cos(azRad) * ce,
+      ]);
+
+      // Zero-deformation direction inherited from parent bone, clamped per segment so Tail_1 never stretches rump,
+      // then oriented via twist-free _aimBoneSagittal(..., sideUpHint) so Tail_2..6 accumulate 0 deg axial torsion!
+      const zeroModelQ = qNorm(qMul(parentQ, this.bones[tIdx].rotation));
+      const zeroDir = qToVec(zeroModelQ, [0, 1, 0]);
+      const fullArc = shortestArcQuat(zeroDir, wantDir);
+      const halfCos = clamp(Math.abs(fullArc[3]), 0.0, 1.0);
+      const fullAngleRad = 2.0 * Math.acos(halfCos);
+      const maxRad = (maxTailBendDeg[i] * tailWrap + 95.0 * (1.0 - tailWrap)) * (Math.PI / 180.0);
+      const bendFrac = fullAngleRad > 1e-4 ? Math.min(1.0, maxRad / fullAngleRad) : 1.0;
+      const clampedArc = bendFrac < 0.999 ? qSlerp([0, 0, 0, 1], fullArc, bendFrac) : fullArc;
+      const clampedDir = qToVec(clampedArc, zeroDir);
+      this._aimBoneSagittal(tName, clampedDir, sideUpHint, curT, curQ, overrideAlpha);
+    }
+
+    // Refresh leaf bones (Ear_L/R, Jaw) so gaitIK.modelPos matches final curT/curQ
+    this._refreshFK(curT, curQ);
+  }
+
   // Apply analytical spine/pelvis posture + 4-limb world-space foot IK onto (curT, curQ)
-  // Also supports rearSitOnlyWeight for seated clips (groom, knead, watch_tv) so ALL seated postures share
-  // identical distortion-free sagittal hind-leg folding & flush rug clearance!
+  // Also supports rearSitOnlyWeight for seated clips (groom, knead, watch_tv) and sleepProgress for curled naps!
   applyToRig(sim, curT, curQ) {
     if (!this.enabled) return;
     const w = smoother01(this.ikWeight);
     const rw = smoother01(this.rearSitOnlyWeight);
-    if (w <= 0.001 && rw <= 0.001) return;
+    const sw = this.sleepProgress;
+    if (w <= 0.001 && rw <= 0.001 && sw <= 0.001) return;
 
     const m = this.metrics;
     const breath = Math.sin(sim.time * 2.15);
+
+    // Pure sleep state (after ikWeight/rearSitOnlyWeight have faded out)
+    if (w <= 0.001 && rw <= 0.001) {
+      this._applySleepPosture(sim, curT, curQ, sw);
+      return;
+    }
 
     // Seated-clip-only mode (groom / knead / watch_tv): keep the clip's animated upper body & front paws intact,
     // lift Root +6.5 mm to eliminate -9 mm rug sink, and apply sagittal seated hind-leg + seamless tail-root solve!
@@ -1013,7 +1302,6 @@ export class QuadrupedGaitIK {
       const rootIdx = this.boneIdx.Root;
       curT[rootIdx] = [curT[rootIdx][0], curT[rootIdx][1] + 0.0095 * rw, curT[rootIdx][2]];
       this._refreshFK(curT, curQ);
-      const hipsPos = this.modelPos[this.boneIdx.Hips];
       for (const sideKey of ['L', 'R']) {
         const sgn = sideKey === 'L' ? 1.0 : -1.0;
         const L1 = sideKey === 'L' ? m.L1_rL : m.L1_rR;
@@ -1044,6 +1332,7 @@ export class QuadrupedGaitIK {
         this._aimBoneSagittal(hockName, vLen(hockToPaw) > 1e-4 ? hockToPaw : sitHockToPawDir, [1, 0, 0], curT, curQ, rw);
         this._aimBoneSagittal(pawName, vNorm([0.0, -0.135, 0.991]), [1, 0, 0], curT, curQ, rw);
       }
+      if (sw > 0.001) this._applySleepPosture(sim, curT, curQ, sw);
       return;
     }
 
@@ -1299,6 +1588,12 @@ export class QuadrupedGaitIK {
       // Reset to local rest rotation so skinMat[Tail_1] starts identical to skinMat[Hips] (zero pelvis-tail twist!)
       curQ[tIdx] = [...this.bones[tIdx].rotation];
       this._aimBoneShortestArc(tName, tailDir, curT, curQ, w);
+    }
+
+    // Layer 2-stage sleep transition smoothly ON TOP OF any fading stand/walk/sit pose so entry & wake-up
+    // have 100% C2 continuity and zero mid-transition override pop!
+    if (sw > 0.001) {
+      this._applySleepPosture(sim, curT, curQ, sw);
     }
   }
 

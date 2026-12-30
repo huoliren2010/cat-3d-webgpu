@@ -515,6 +515,94 @@ async function main() {
   assert(tenReversalDriftMm < 1.0, `10x rapid Sit <-> Stand reversals drifted ${tenReversalDriftMm} mm >= 1.0 mm`);
   assert(minMeshFloorErrMm >= -5.5 && maxMeshFloorErrMm <= 3.5, `DQS mesh floor clearance out of [-5.5..+3.5] mm: [${minMeshFloorErrMm}, ${maxMeshFloorErrMm}]`);
 
+  // 6. Curled Sleep ('呼噜睡') & Normal-Speed Cat-Bed Entry-to-Rest ('去猫窝') Biomechanical & DQS Contact Gate:
+  //    Guards against:
+  //      (a) Raised floating head/neck ('头还高抬': head/cheek must rest flush <= 6.5 mm above cushion/rug),
+  //      (b) 4-paw chest bunching ('四爪挤在胸腹前': front & rear paw centers must stay >= 10.5 cm apart),
+  //      (c) Cat-bed bolster bridging ('横架围边': full normal-speed napInBed() walk-in must settle onto
+  //          CatBed inner pad at dist <= 2.5 cm with all 17,548 DQS vertices inside r <= 23.5 cm of bed center).
+  {
+    const sleepSim = new CatSimV3(glb, roomMeta, cloudMeta);
+    sleepSim.autoMode = false;
+    sleepSim.napInBed();
+    let reachedSteadyBedSleep = false;
+    for (let f = 0; f < 660; f++) {
+      sleepSim.step(dt, null, [1.2, 0.35, 0.0], 0);
+      if (sleepSim.action === 'sleep' && sleepSim.gaitIK.sleepProgress >= 0.999 && !sleepSim._dockTarget) {
+        reachedSteadyBedSleep = true;
+        break;
+      }
+    }
+    assert(reachedSteadyBedSleep, `Normal-speed napInBed() failed to reach steady sleep inside CatBed within 11s`);
+    const bedCenterDistCm = Math.hypot(sleepSim.pos[0] - sleepSim.catBed[0], sleepSim.pos[2] - sleepSim.catBed[2]) * 100.0;
+    assert(bedCenterDistCm <= 2.5, `Sleeping cat drifted off CatBed inner cushion center: dist=${bedCenterDistCm.toFixed(2)} cm`);
+    assert(sleepSim.pos[1] >= 0.058 && sleepSim.pos[1] <= 0.065, `CatBed inner cushion height ${sleepSim.pos[1]} outside [0.058..0.065] m`);
+
+    // Evaluate all 17,548 DQS vertices in steady sleep for cheek floor contact & CatBed inner-bowl containment
+    const pos = glb.heroMesh.positions;
+    const jnt = glb.heroMesh.joints;
+    const wgt = glb.heroMesh.weights;
+    const skinDQ = sleepSim.skinDQ;
+    const cs = Math.cos(sleepSim.yaw), sn = Math.sin(sleepSim.yaw);
+    let sleepMinY = Infinity, headCheekMinY = Infinity, maxWorldBedR = 0.0;
+    for (let v = 0; v < pos.length / 3; v++) {
+      const j0 = jnt[v * 4] * 8, j1 = jnt[v * 4 + 1] * 8, j2 = jnt[v * 4 + 2] * 8, j3 = jnt[v * 4 + 3] * 8;
+      const w0 = wgt[v * 4], w1 = wgt[v * 4 + 1], w2 = wgt[v * 4 + 2], w3 = wgt[v * 4 + 3];
+      let refIdx = j0, maxW = w0, domJ = jnt[v * 4];
+      if (w1 > maxW) { refIdx = j1; maxW = w1; domJ = jnt[v * 4 + 1]; }
+      if (w2 > maxW) { refIdx = j2; maxW = w2; domJ = jnt[v * 4 + 2]; }
+      if (w3 > maxW) { refIdx = j3; maxW = w3; domJ = jnt[v * 4 + 3]; }
+      const rx = skinDQ[refIdx], ry = skinDQ[refIdx + 1], rz = skinDQ[refIdx + 2], rw = skinDQ[refIdx + 3];
+      let br0 = 0, br1 = 0, br2 = 0, br3 = 0, bd0 = 0, bd1 = 0, bd2 = 0, bd3 = 0;
+      for (const [ji, wi] of [[j0, w0], [j1, w1], [j2, w2], [j3, w3]]) {
+        if (wi <= 0) continue;
+        const sw = (rx * skinDQ[ji] + ry * skinDQ[ji + 1] + rz * skinDQ[ji + 2] + rw * skinDQ[ji + 3]) < 0 ? -wi : wi;
+        br0 += skinDQ[ji] * sw; br1 += skinDQ[ji + 1] * sw; br2 += skinDQ[ji + 2] * sw; br3 += skinDQ[ji + 3] * sw;
+        bd0 += skinDQ[ji + 4] * sw; bd1 += skinDQ[ji + 5] * sw; bd2 += skinDQ[ji + 6] * sw; bd3 += skinDQ[ji + 7] * sw;
+      }
+      const invL = 1.0 / Math.max(1e-6, Math.hypot(br0, br1, br2, br3));
+      br0 *= invL; br1 *= invL; br2 *= invL; br3 *= invL;
+      bd0 *= invL; bd1 *= invL; bd2 *= invL; bd3 *= invL;
+      const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+      const cx1 = br1 * pz - br2 * py + br3 * px;
+      const cy1 = br2 * px - br0 * pz + br3 * py;
+      const cz1 = br0 * py - br1 * px + br3 * pz;
+      const lx = px + 2.0 * (br1 * cz1 - br2 * cy1) + 2.0 * (br3 * bd0 - bd3 * br0 + (br1 * bd2 - br2 * bd1));
+      const ly = py + 2.0 * (br2 * cx1 - br0 * cz1) + 2.0 * (br3 * bd1 - bd3 * br1 + (br2 * bd0 - br0 * bd2));
+      const lz = pz + 2.0 * (br0 * cy1 - br1 * cx1) + 2.0 * (br3 * bd2 - bd3 * br2 + (br0 * bd1 - br1 * bd0));
+      if (ly < sleepMinY) sleepMinY = ly;
+      const bName = glb.bones[domJ].name;
+      if ((bName === 'Head' || bName.startsWith('Ear')) && ly < headCheekMinY) headCheekMinY = ly;
+      const wx = sleepSim.pos[0] + lx * cs + lz * sn;
+      const wz = sleepSim.pos[2] - lx * sn + lz * cs;
+      const rb = Math.hypot(wx - sleepSim.catBed[0], wz - sleepSim.catBed[2]);
+      if (rb > maxWorldBedR) maxWorldBedR = rb;
+    }
+
+    const ftL = getActualJointWorld(sleepSim, 'FrontToe_L');
+    const ftR = getActualJointWorld(sleepSim, 'FrontToe_R');
+    const rpL = getActualJointWorld(sleepSim, 'RearPaw_L');
+    const rpR = getActualJointWorld(sleepSim, 'RearPaw_R');
+    const frontToRearSepCm = Math.hypot(
+      0.5 * (ftL[0] + ftR[0]) - 0.5 * (rpL[0] + rpR[0]),
+      0.5 * (ftL[2] + ftR[2]) - 0.5 * (rpL[2] + rpR[2])
+    ) * 100.0;
+
+    console.log('SLEEP_BED_SUMMARY:', JSON.stringify({
+      bedCenterDistCm: +bedCenterDistCm.toFixed(2),
+      innerPadPosYMm: +(sleepSim.pos[1] * 1000.0).toFixed(1),
+      sleepMinYMm: +(sleepMinY * 1000.0).toFixed(2),
+      headCheekMinYMm: +(headCheekMinY * 1000.0).toFixed(2),
+      maxWorldBedRadiusCm: +(maxWorldBedR * 100.0).toFixed(2),
+      frontToRearSepCm: +frontToRearSepCm.toFixed(2),
+    }, null, 2));
+
+    assert(sleepMinY * 1000.0 >= -4.5 && sleepMinY * 1000.0 <= 2.5, `Sleep DQS floor contact out of [-4.5..+2.5] mm: ${sleepMinY * 1000.0}`);
+    assert(headCheekMinY * 1000.0 <= 6.5, `Sleeping head/cheek still floating off cushion: headCheekMinY=${(headCheekMinY * 1000.0).toFixed(2)} mm > 6.5 mm`);
+    assert(maxWorldBedR <= 0.235, `Sleeping cat overhangs/bridges CatBed bolster crown (0.25m): maxWorldBedR=${maxWorldBedR.toFixed(3)} m`);
+    assert(frontToRearSepCm >= 10.5, `Sleeping front & rear paws bunched together: sep=${frontToRearSepCm.toFixed(2)} cm < 10.5 cm`);
+  }
+
   console.log('LOCO_IK_ALL_VERIFIED_OK');
 }
 
