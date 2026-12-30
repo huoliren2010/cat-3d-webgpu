@@ -362,17 +362,55 @@ async function main() {
     }
     await snapHero(6, 'URL ?cam=side&auto=0 Fixed Side HUD');
 
+    const camSideStats = await cdp.evalJs(sessionId, `window.cat3d.stats()`);
+
+    // =========================================================================
+    // SUITE 3: REAR-45 DEG (LEFT & RIGHT SIDES) & STAND <-> SIT TRANSITIONS
+    // =========================================================================
+    await cdp.evalJs(sessionId, `
+      document.querySelectorAll('.hud-tl,.hud-tr,.hud-bc,.hint-bl,.tv-bar,.toast-pill').forEach(el => el.style.visibility = 'hidden');
+      window.cat3d.setAutoMode(false);
+      window.cat3d.setSimPaused(true);
+      window.cat3d.setCameraMode('default', { instant: true });
+      window.cat3d.setPose(0.0, 0.0, 0.0);
+      window.cat3d.setHeadAngles(0, 0, 0);
+      window.cat3d.setAction('idle', true);
+    `);
+    const rear45Records = [];
+    const snapRear = async (idx, tag, yaw, pitch = 0.25, dist = 1.08) => {
+      await cdp.evalJs(sessionId, `window.cat3d.setCamera(${yaw}, ${pitch}, ${dist});`);
+      await waitRaf2();
+      const fn = `rear45_${String(idx).padStart(2, '0')}.jpg`;
+      await cdp.screenshotJpeg(sessionId, path.join(OUT_DIR, fn), 93);
+      const st = await cdp.evalJs(sessionId, `window.cat3d.stats()`);
+      rear45Records.push({ file: fn, label: `${idx}. ${tag} (sit=${st.sitProgress.toFixed(2)})`, stats: st });
+    };
+
+    await snapRear(1, 'Rear-Right 45 Stand', -2.28);
+    await cdp.evalJs(sessionId, `window.cat3d.setAction('sit', false); window.cat3d.stepSim(0.20); window.cat3d.setHeadAngles(0,0,0);`);
+    await snapRear(2, 'Rear-Right 45 Sit-Down Early', -2.28);
+    await cdp.evalJs(sessionId, `window.cat3d.stepSim(0.20); window.cat3d.setHeadAngles(0,0,0);`);
+    await snapRear(3, 'Rear-Right 45 Sit-Down Mid', -2.28);
+    await snapRear(4, 'Rear-Left 45 Sit-Down Mid', 2.28);
+    await cdp.evalJs(sessionId, `window.cat3d.stepSim(0.45); window.cat3d.setHeadAngles(0,0,0);`);
+    await snapRear(5, 'Rear-Right 45 Seated', -2.28);
+    await snapRear(6, 'Rear-Left 45 Seated', 2.28);
+    await snapRear(7, 'Rear-Back 180 Seated', 3.14159, 0.24, 1.02);
+    await cdp.evalJs(sessionId, `window.cat3d.setAction('idle', false); window.cat3d.stepSim(0.26); window.cat3d.setHeadAngles(0,0,0);`);
+    await snapRear(8, 'Rear-Right 45 Stand-Up Mid', -2.28);
+
     const finalStats = await cdp.evalJs(sessionId, `window.cat3d.stats()`);
     const report = {
       outDir: OUT_DIR,
       adapterVendor: initStats.adapterVendor,
       adapterArch: initStats.adapterArch,
-      camSidePresetVerified: finalStats.camMode === 'fixed-side',
+      camSidePresetVerified: camSideStats.camMode === 'fixed-side',
       consoleErrors: cdp.consoleErrors,
       pageErrors: cdp.pageErrors,
       gpuErrors: finalStats.gpuErrors,
       sideRecords,
       heroRecords,
+      rear45Records,
     };
     fs.writeFileSync(path.join(OUT_DIR, 'headless_loco_report.json'), JSON.stringify(report, null, 2));
 

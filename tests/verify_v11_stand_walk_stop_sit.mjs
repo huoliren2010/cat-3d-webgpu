@@ -268,6 +268,8 @@ async function main() {
   let sitStartFrontWorld = null;
   let maxSitFrontPawHorizDriftMm = 0;
   let maxSitFrontPawVertDriftMm = 0;
+  let maxKneeLateralMm = 0;
+  let minRearSagittalBoneX = 1.0;
   let minMeshFloorErrMm = Infinity;
   let maxMeshFloorErrMm = -Infinity;
 
@@ -315,7 +317,7 @@ async function main() {
       prevGrounded[k] = f.grounded;
     }
 
-    // Measure actual front-paw grounding stability throughout sitting_down & sitting
+    // Measure actual front-paw grounding stability & hind-leg sagittal fold plane throughout sitting_down & sitting
     if (sitStartFrontWorld && (tele.phaseName === 'sitting_down' || tele.phaseName === 'sitting')) {
       for (const fk of ['FL', 'FR']) {
         const cur = getActualJointWorld(sim, SOLE_JOINTS[fk]);
@@ -324,6 +326,13 @@ async function main() {
         const vMm = Math.abs(cur[1] - ref[1]) * 1000.0;
         maxSitFrontPawHorizDriftMm = Math.max(maxSitFrontPawHorizDriftMm, hMm);
         maxSitFrontPawVertDriftMm = Math.max(maxSitFrontPawVertDriftMm, vMm);
+      }
+      // Track hind-leg sagittal plane integrity across every intermediate sit-down frame (prevents lateral knee splay!)
+      for (const sideKey of ['L', 'R']) {
+        const upM = sim.worldMats[sim.boneIdx[`RearUpper_${sideKey}`]];
+        const loM = sim.worldMats[sim.boneIdx[`RearLower_${sideKey}`]];
+        maxKneeLateralMm = Math.max(maxKneeLateralMm, Math.abs(loM[12]) * 1000.0);
+        minRearSagittalBoneX = Math.min(minRearSagittalBoneX, Math.abs(upM[0]), Math.abs(loM[0]));
       }
     }
 
@@ -345,16 +354,42 @@ async function main() {
   const pelvisDeltaZMm = (sitHipsLocal[2] - standHipsLocal[2]) * 1000.0;
   const pelvisDeltaYMm = (sitHipsLocal[1] - standHipsLocal[1]) * 1000.0;
 
+  // Snapshot seated hind-leg anatomical invariants (both Left & Right sides):
+  // - Knee (RearLower) stays comfortably above Hock (RearHock) so calf never folds upward-back over ankle
+  // - Hock tucks directly under Pelvis (Hips.z) rather than jutting behind the rump under the tail
+  // - Metatarsus (RearHock -> RearPaw) slopes gently forward onto the rug without downward paw crush
+  let seatedKneeAboveHockMinMm = Infinity;
+  let seatedHockRelPelvisMinZMm = Infinity;
+  let seatedHockRelPelvisMaxZMm = -Infinity;
+  let seatedMetatarsusMinY = Infinity;
+  let seatedMetatarsusMinZ = Infinity;
+  for (const sideKey of ['L', 'R']) {
+    const loM = sim.worldMats[sim.boneIdx[`RearLower_${sideKey}`]];
+    const hkM = sim.worldMats[sim.boneIdx[`RearHock_${sideKey}`]];
+    seatedKneeAboveHockMinMm = Math.min(seatedKneeAboveHockMinMm, (loM[13] - hkM[13]) * 1000.0);
+    const relZMm = (hkM[14] - sitHipsLocal[2]) * 1000.0;
+    seatedHockRelPelvisMinZMm = Math.min(seatedHockRelPelvisMinZMm, relZMm);
+    seatedHockRelPelvisMaxZMm = Math.max(seatedHockRelPelvisMaxZMm, relZMm);
+    seatedMetatarsusMinY = Math.min(seatedMetatarsusMinY, hkM[5]);
+    seatedMetatarsusMinZ = Math.min(seatedMetatarsusMinZ, hkM[6]);
+  }
+
   // ---------------------------------------------------------------------------
   // 2. MID-STRIDE EXPLICIT STOP ('停步') & SIT -> STAND & 10x REPEATED REVERSALS
   // ---------------------------------------------------------------------------
-  // 2a. Return to standing from Sit ('回归站立')
+  // 2a. Return to standing from Sit ('回归站立') — also audit hind-leg sagittal plane during stand-up!
   const preStandFrontL = getActualJointWorld(sim, 'FrontToe_L');
   sim.setAction('idle', false);
   let maxStandUpFrontSlipMm = 0;
   let returnedToStand = false;
   for (let s = 0; s < 90; s++) {
     sim.step(dt, null, [1.2, 0.35, 0.0], 0);
+    for (const sideKey of ['L', 'R']) {
+      const upM = sim.worldMats[sim.boneIdx[`RearUpper_${sideKey}`]];
+      const loM = sim.worldMats[sim.boneIdx[`RearLower_${sideKey}`]];
+      maxKneeLateralMm = Math.max(maxKneeLateralMm, Math.abs(loM[12]) * 1000.0);
+      minRearSagittalBoneX = Math.min(minRearSagittalBoneX, Math.abs(upM[0]), Math.abs(loM[0]));
+    }
     const curFL = getActualJointWorld(sim, 'FrontToe_L');
     maxStandUpFrontSlipMm = Math.max(
       maxStandUpFrontSlipMm,
@@ -417,6 +452,11 @@ async function main() {
     pelvisDeltaYMm: +pelvisDeltaYMm.toFixed(2),
     maxSitFrontPawHorizDriftMm: +maxSitFrontPawHorizDriftMm.toFixed(3),
     maxSitFrontPawVertDriftMm: +maxSitFrontPawVertDriftMm.toFixed(3),
+    maxKneeLateralMm: +maxKneeLateralMm.toFixed(2),
+    minRearSagittalBoneX: +minRearSagittalBoneX.toFixed(4),
+    seatedKneeAboveHockMinMm: +seatedKneeAboveHockMinMm.toFixed(2),
+    seatedHockRelPelvisZMm: [+seatedHockRelPelvisMinZMm.toFixed(2), +seatedHockRelPelvisMaxZMm.toFixed(2)],
+    seatedMetatarsusSlopeY: +seatedMetatarsusMinY.toFixed(4),
     returnedToStand,
     maxStandUpFrontSlipMm: +maxStandUpFrontSlipMm.toFixed(3),
     stoppedCleanlyFromMidSwing,
@@ -437,6 +477,19 @@ async function main() {
   assert(pelvisDeltaYMm <= -103.0, `Pelvis did not sink downward enough in Sit: dY=${pelvisDeltaYMm} mm (expected <= -103 mm)`);
   assert(maxSitFrontPawHorizDriftMm < 0.8, `Front paw horizontal slip during Sit ${maxSitFrontPawHorizDriftMm} mm >= 0.8 mm`);
   assert(maxSitFrontPawVertDriftMm < 0.8, `Front paw vertical lift during Sit ${maxSitFrontPawVertDriftMm} mm >= 0.8 mm`);
+  // Seated hind-leg sagittal-fold & anti-crush assertions (guards against rear-45 deg lateral fold ball & paw crush!)
+  assert(maxKneeLateralMm < 76.0, `Seated/transition hind knee lateral splay ${maxKneeLateralMm} mm >= 76 mm (lateral buckling!)`);
+  assert(minRearSagittalBoneX >= 0.96, `Rear thigh/calf rolled out of sagittal plane: min |boneX.x|=${minRearSagittalBoneX} < 0.96`);
+  // Seated knee must remain strictly above hock on both sides (was -16.0 mm inverted in 6f42e2f; now +9.6 mm R / +20.4 mm L)
+  assert(seatedKneeAboveHockMinMm >= 7.5, `Seated knee dropped too close to or below hock: dY=${seatedKneeAboveHockMinMm} mm < 7.5 mm`);
+  assert(
+    seatedHockRelPelvisMinZMm >= -6.0 && seatedHockRelPelvisMaxZMm <= 30.0,
+    `Seated fly-joint (RearHock) not tucked under pelvis: relZ=[${seatedHockRelPelvisMinZMm}, ${seatedHockRelPelvisMaxZMm}] mm`
+  );
+  assert(
+    seatedMetatarsusMinY >= -0.34 && seatedMetatarsusMinZ >= 0.92,
+    `Seated metatarsus pitched too steeply into white paw: boneY.y=${seatedMetatarsusMinY}, boneY.z=${seatedMetatarsusMinZ}`
+  );
   assert(returnedToStand, `Sit -> Stand failed to return cleanly to standing`);
   assert(maxStandUpFrontSlipMm < 0.8, `Front paw slip during Sit -> Stand ${maxStandUpFrontSlipMm} mm >= 0.8 mm`);
   assert(stoppedCleanlyFromMidSwing, `Mid-swing stopWalk('idle') failed to settle all 4 paws into standing`);

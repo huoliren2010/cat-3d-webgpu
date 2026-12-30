@@ -1086,8 +1086,18 @@ export class QuadrupedGaitIK {
     }
 
     // 4. Analytical 2-Bone Rear Limbs (RearUpper -> RearLower -> RearHock -> RearPaw):
-    //    - In Stand/Walk: digitigrade hock elevated (~7.2 cm), RearPaw locked to world-space anchor during stance
-    //    - In Sit (s: 0 -> 1): RearPaw remains anchored while RearHock hinges smoothly backward-down onto the rug!
+    //    - In Stand/Walk/Stop (s=0): digitigrade hock elevated (~8.8 cm), RearPaw 100% locked to world-space anchor.
+    //    - In Sit/Transition (s in (0, 1]):
+    //      * Front paws remain 100% world-locked bearing forequarter weight, while hind legs fold strictly in the
+    //        anatomical SAGITTAL plane (|X_knee| ~ 5.8 cm, zero lateral splay/pretzel roll!).
+    //      * As pelvis sinks back-down (Hips z ~ -0.132m), the fly-joint/calcaneus (RearHock) lowers directly
+    //        beneath the pelvis (z_hock = -0.122m, y_hock = 0.0395m to match the 38.5 mm calcaneal mesh radius)
+    //        instead of jutting behind the rump, keeping Knee (y ~ 0.072m) well ABOVE Hock so the calf (RearLower)
+    //        stays within ~3 deg of its scanned rest slope!
+    //      * Metatarsus (RearHock -> RearPaw, 7.53 cm) slopes gently forward-down onto the rug (y_paw = 0.0185m,
+    //        z_paw ~ -0.049m right beneath the knee fold) with natural resting toe orientation so the white hind
+    //        paws tuck cleanly under the haunches without ankle-to-calf crushing or upward toe curl, and untuck
+    //        smoothly back to their standing world anchors as s returns 1 -> 0.
     for (const sideKey of ['L', 'R']) {
       const f = this.feet[`R${sideKey}`];
       const sgn = sideKey === 'L' ? 1.0 : -1.0;
@@ -1095,7 +1105,7 @@ export class QuadrupedGaitIK {
       const L2 = sideKey === 'L' ? m.L2_rL : m.L2_rR;
       const Lhock = sideKey === 'L' ? m.Lhock_rL : m.Lhock_rR;
 
-      const pawLocal = this.worldToLocal(sim.pos, sim.yaw, f.worldPos[0], f.worldPos[1], f.worldPos[2]);
+      const standPawLocal = this.worldToLocal(sim.pos, sim.yaw, f.worldPos[0], f.worldPos[1], f.worldPos[2]);
       const curl = f.pawCurl * (1.0 - s);
 
       const upperName = `RearUpper_${sideKey}`;
@@ -1108,21 +1118,32 @@ export class QuadrupedGaitIK {
       this.modelPos[upIdx] = vAdd(this.modelPos[upParent], qToVec(this.modelQ[upParent], curT[upIdx]));
       const hipPos = this.modelPos[upIdx];
 
-      // Metatarsal (RearPaw -> RearHock) hinge angle: ~72.9 deg standing -> ~17 deg resting flush on rug in Sit
-      // (keeps RearHock bone center at y >= 0.038m so 2.2 cm plush heel mesh rests at y=0.000m without penetrating!)
+      // Standing hock target computed from world-anchored standing paw
       const standElev = 1.272 - 0.24 * curl;
-      const sitElev = 0.345;
-      const hockElev = standElev + (sitElev - standElev) * s;
-      const hockSpreadX = sgn * 0.095 * s;
-      const pawToHockDir = vNorm([
-        hockSpreadX,
-        Math.sin(hockElev),
-        -Math.cos(hockElev),
-      ]);
-      const hockTarget = vAdd(pawLocal, vScale(pawToHockDir, Lhock));
+      const standPawToHock = vNorm([0.0, Math.sin(standElev), -Math.cos(standElev)]);
+      const standHockLocal = vAdd(standPawLocal, vScale(standPawToHock, Lhock));
 
-      // Rear stifle/knee points FORWARD (+Z in glTF!), lifting & spreading subtly outward when seated so knee clears floor
-      const kneePole = vNorm([sgn * (0.09 + 0.22 * s), 0.68 * s, 1.0]);
+      // Seated sagittal-tucked hock & tarsal-grounded paw target (symmetric left/right, knee ~33 mm above hock!)
+      const sitHockLocal = [sgn * 0.052, 0.0395, -0.122];
+      const sitHockToPawDir = vNorm([-sgn * 0.020, -0.278, 0.960]);
+      const sitPawLocal = vAdd(sitHockLocal, vScale(sitHockToPawDir, Lhock));
+
+      // Smooth C2 trajectory between world-locked standing hind leg and tucked sagittal seated hind leg
+      // (includes a 7.5 mm mid-tuck stepping arc so hind toes/heels glide cleanly above the rug during Stand <-> Sit!)
+      const tuckArc = Math.sin(Math.PI * s);
+      const hockTarget = [
+        standHockLocal[0] + (sitHockLocal[0] - standHockLocal[0]) * s,
+        standHockLocal[1] + (sitHockLocal[1] - standHockLocal[1]) * s + 0.0065 * tuckArc,
+        standHockLocal[2] + (sitHockLocal[2] - standHockLocal[2]) * s,
+      ];
+      const pawLocal = [
+        standPawLocal[0] + (sitPawLocal[0] - standPawLocal[0]) * s,
+        standPawLocal[1] + (sitPawLocal[1] - standPawLocal[1]) * s + 0.0075 * tuckArc,
+        standPawLocal[2] + (sitPawLocal[2] - standPawLocal[2]) * s,
+      ];
+
+      // Strictly sagittal forward knee pole (+Z forward, tiny 0.09 lateral alignment, orthogonal to vertical Hip->Hock!)
+      const kneePole = vNorm([sgn * 0.09, 0.20 * s, 1.0]);
       const [kneePos, clampedHock] = solve2BoneIK(hipPos, hockTarget, L1, L2, kneePole);
 
       this._aimBoneSagittal(upperName, vSub(kneePos, hipPos), [1, 0, 0], curT, curQ, w);
@@ -1134,17 +1155,19 @@ export class QuadrupedGaitIK {
       const hockIdx = this.boneIdx[hockName];
       this.modelPos[hockIdx] = vAdd(this.modelPos[lowIdx], qToVec(this.modelQ[lowIdx], curT[hockIdx]));
       const hockToPaw = vSub(pawLocal, this.modelPos[hockIdx]);
-      this._aimBoneSagittal(hockName, vLen(hockToPaw) > 1e-4 ? hockToPaw : vScale(pawToHockDir, -1.0), [1, 0, 0], curT, curQ, w);
+      this._aimBoneSagittal(hockName, vLen(hockToPaw) > 1e-4 ? hockToPaw : sitHockToPawDir, [1, 0, 0], curT, curQ, w);
 
-      const rearToeDir = vNorm([0.0, -0.12 - 0.36 * curl, 0.99 - 0.10 * curl]);
+      // Keep RearPaw aligned with its scanned resting pad angle (-0.12..-0.14 Y) so seated hind toes rest flat without upward curl
+      const rearToeDir = vNorm([0.0, -0.135 - 0.34 * curl, 0.991 - 0.10 * curl]);
       this._aimBoneSagittal(pawName, rearToeDir, [1, 0, 0], curT, curQ, w);
     }
 
     // 5. Tail Balance & Seated Floor-Wrap Continuity:
     //    - Standing/Walking (s=0): graceful happy S-curve tail behind rump (-Z back, +Y up)
-    //    - Sitting (s=1): wraps smoothly down onto the rug around the right/left haunch without clipping floor!
+    //    - Sitting (s=1): gentle root exit (26 deg at Tail_1 to prevent pelvis-tail fur shell shear)
+    //      progressing smoothly into a cozy wrap around the haunch without clipping the rug!
     const standElevDeg = [32, 46, 58, 64, 56, 40];
-    const sitWrapDeg = [54, 94, 128, 150, 164, 173];
+    const sitWrapDeg = [18, 58, 102, 138, 162, 174];
     const swayClock = this.phaseName === 'walking' ? walkWave : sim.time * 2.1;
     const swayAmp = this.phaseName === 'walking' ? 10.5 : 8.5;
 
@@ -1157,14 +1180,16 @@ export class QuadrupedGaitIK {
       const segL = m.tailLens[i] || 0.045;
 
       // Spherical angle interpolation (prevents Cartesian chord foreshortening between -Z stand and +Z seated wrap!):
-      // Tail lowers gracefully behind rump first (s: 0 -> 0.5), then curls around haunch once pelvis nears rug (s: 0.42 -> 1.0)
+      // Tail lowers gracefully behind rump first (s: 0 -> 0.5), then curls around haunch once pelvis nears rug (s: 0.36 -> 1.0)
       const standElDeg = standElevDeg[i] + 3.8 * Math.cos(swayClock - i * 0.45);
       const standAzDeg = (swayAmp + i * 2.4) * Math.sin(swayClock - i * 0.52);
 
       const flick = (10.0 * Math.sin(sim.time * 2.2)) * (i >= 3 ? (i - 2) * 0.35 : 0.0);
       const sitAzDeg = sitWrapDeg[i] + flick;
-      const desiredY = 0.038 + Math.min(0.010, 0.002 * i);
-      let sitDy = clamp((desiredY - headP[1]) / Math.max(0.015, segL), -0.72, 0.18);
+      const desiredY = 0.041 + Math.min(0.010, 0.002 * i);
+      // Keep Tail_1 close to Hips' natural -6 deg posterior exit (-0.34 max drop) so Hips->Tail_1 skinning stays seamless
+      const minSitDy = i === 0 ? -0.34 : (i === 1 ? -0.58 : -0.74);
+      let sitDy = clamp((desiredY - headP[1]) / Math.max(0.015, segL), minSitDy, 0.18);
       if (headP[1] + sitDy * segL < desiredY) {
         sitDy = Math.max(-0.95, (desiredY - headP[1]) / Math.max(0.015, segL));
       }
@@ -1180,7 +1205,7 @@ export class QuadrupedGaitIK {
         Math.sin(elRad),
         -Math.cos(azRad) * ce,
       ]);
-      // Reset tail bone to rest local rotation before applying shortest-arc world aim (matches Blender reset_pose + aim_bone_world)
+      // Reset to local rest rotation so skinMat[Tail_1] starts identical to skinMat[Hips] (zero pelvis-tail twist!)
       curQ[tIdx] = [...this.bones[tIdx].rotation];
       this._aimBoneShortestArc(tName, tailDir, curT, curQ, w);
     }
